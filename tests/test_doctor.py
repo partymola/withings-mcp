@@ -16,13 +16,16 @@ import json
 import os
 import sqlite3
 import sys
+import threading
 import time
 from datetime import date, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from tests.fixtures import DEEP_JSON
+from tests.layouts import fake_env, install_copy, purelib, run_child
 from withings_mcp import auth, config, db, doctor
 
 FAKE_CLIENT_SECRET = "not-a-real-secret-0000"
@@ -122,28 +125,35 @@ class TestNeverCreatesTheDatabase:
 
 
 class TestResolvedPaths:
-    """The first thing to establish when a working setup looks empty."""
+    """The first thing to establish when a working setup looks empty.
 
-    def test_env_override_is_named_as_the_source(self, setup, monkeypatch):
-        monkeypatch.setenv("WITHINGS_MCP_DB_PATH", "/var/data/withings.sqlite")
+    The source is read from what config decided at import, not from the
+    environment now, which can differ from what the paths were built from.
+    """
+
+    def test_a_path_set_by_its_variable_is_named_as_the_source(self, setup, monkeypatch):
+        monkeypatch.setattr(config, "DB_PATH_IS_DEFAULT", False)
         detail = _named(doctor.check_environment(), "database path")[0].detail
         assert "from $WITHINGS_MCP_DB_PATH" in detail
 
-    def test_unset_env_reads_as_default(self, setup, monkeypatch):
-        monkeypatch.delenv("WITHINGS_MCP_DB_PATH", raising=False)
-        monkeypatch.delenv("WITHINGS_MCP_CONFIG_DIR", raising=False)
-        details = [f.detail for f in doctor.check_environment()]
-        assert all("(default)" in d for d in details)
+    def test_a_default_path_says_which_default(self, setup, monkeypatch):
+        monkeypatch.setattr(config, "CONFIG_DIR_IS_DEFAULT", True)
+        monkeypatch.setattr(config, "DB_PATH_IS_DEFAULT", True)
+        findings = doctor.check_environment()
+        details = [f.detail for f in findings if f.name in ("config path", "database path")]
+        assert len(details) == 2
+        assert all("(default for a source checkout)" in d for d in details)
 
-    def test_empty_env_is_not_reported_as_the_default(self, setup, monkeypatch):
-        """config.py reads the variable raw, so empty means the working directory.
+    def test_an_empty_variable_is_not_reported_as_the_default(self, setup, monkeypatch):
+        """config.py takes the variable as it is, so empty means the working directory.
 
         Calling that "default" sends the reader hunting the wrong fault.
         """
-        monkeypatch.setenv("WITHINGS_MCP_DB_PATH", "")
+        monkeypatch.setattr(config, "DB_PATH_IS_DEFAULT", False)
+        monkeypatch.setattr(config, "DB_PATH", Path(""))
         detail = _named(doctor.check_environment(), "database path")[0].detail
         assert "default" not in detail
-        assert "empty" in detail
+        assert "working directory" in detail
 
 
 class TestStaysOffline:
@@ -181,12 +191,19 @@ class TestStaysOffline:
         assert "api" not in segments
 
     def test_doctor_imports_nothing_else_from_the_package(self):
-        """A subset assertion would pass for any new sibling import."""
+        """A subset assertion would pass for any new sibling import.
+
+        The siblings are read from the package directory, so every module is
+        covered without a list to keep up, `migrate`, which moves files, among them.
+        """
+        package = Path(doctor.__file__).parent
+        modules = {p.stem for p in package.glob("*.py")} | {
+            p.name for p in package.iterdir() if (p / "__init__.py").exists()
+        }
+        modules -= {"__init__", "doctor"}
+        assert {"auth", "api", "migrate", "tools"} <= modules
         siblings = {
-            seg
-            for name in self._imported_names()
-            for seg in name.split(".")
-            if seg in {"api", "auth", "config", "db", "helpers", "mcp_instance", "tools"}
+            seg for name in self._imported_names() for seg in name.split(".") if seg in modules
         }
         assert siblings == {"config", "db"}
 
@@ -754,6 +771,27 @@ class TestUnreadableOrLockedDatabase:
         finally:
             db_path.unlink()
 
+    @skip_non_posix
+    def test_a_fifo_does_not_hang_a_whole_run(self, setup, monkeypatch):
+        """Every check that opens the database must look first, the sync log's included."""
+        _, db_path = setup
+        os.mkfifo(db_path)
+        monkeypatch.setattr(config, "pending_migration", lambda: None)
+        findings = []
+        try:
+            runner = threading.Thread(
+                target=lambda: findings.extend(doctor.run_checks()), daemon=True
+            )
+            runner.start()
+            runner.join(timeout=30)
+            assert not runner.is_alive(), "doctor hung on a pipe at the database path"
+        finally:
+            with contextlib.suppress(OSError):
+                fd = os.open(db_path, os.O_WRONLY | os.O_NONBLOCK)
+                os.close(fd)
+            db_path.unlink()
+        assert doctor.FAIL in _severities(findings, "database")
+
 
 class TestFreshnessEdges:
     def _seed(self, db_path, when):
@@ -898,11 +936,285 @@ class TestIntegrityCheck:
 class TestConfigPathSource:
     def test_config_path_reads_its_own_variable(self, setup, monkeypatch):
         """A copy-paste of the DB variable here would go unnoticed."""
-        monkeypatch.setenv("WITHINGS_MCP_CONFIG_DIR", "/opt/withings/cfg")
-        monkeypatch.delenv("WITHINGS_MCP_DB_PATH", raising=False)
+        monkeypatch.setattr(config, "CONFIG_DIR_IS_DEFAULT", False)
+        monkeypatch.setattr(config, "DB_PATH_IS_DEFAULT", True)
         findings = doctor.check_environment()
         assert "from $WITHINGS_MCP_CONFIG_DIR" in _named(findings, "config path")[0].detail
-        assert "(default)" in _named(findings, "database path")[0].detail
+        assert "(default for" in _named(findings, "database path")[0].detail
+
+    @pytest.mark.parametrize(
+        "fell_back, named, variable",
+        [
+            ("config", "~/.config/withings-mcp", "WITHINGS_MCP_CONFIG_DIR"),
+            ("db", "~/.local/share/withings-mcp", "WITHINGS_MCP_DB_PATH"),
+        ],
+        ids=["config-folder", "data-folder"],
+    )
+    def test_a_fallback_names_only_the_folder_that_fell_back(
+        self, setup, monkeypatch, fell_back, named, variable
+    ):
+        monkeypatch.setattr(config, "FELL_BACK", True)
+        monkeypatch.setattr(config, "CONFIG_DIR_FELL_BACK", fell_back == "config")
+        monkeypatch.setattr(config, "DB_PATH_FELL_BACK", fell_back == "db")
+        monkeypatch.setattr(config, "pending_migration", lambda: None)
+        (found,) = _named(doctor.check_environment(), "location")
+        assert found.detail == (
+            f"{named} could not be used, so the old location in this environment is used."
+        )
+        assert found.fix == (
+            f"Let this user create or write it, or set {variable} to where the files should go."
+        )
+
+
+def _snapshot(root):
+    return {
+        path: (path.is_symlink(), path.read_bytes() if path.is_file() else None)
+        for path in sorted(root.rglob("*"))
+    }
+
+
+@pytest.fixture
+def pending(tmp_path, monkeypatch):
+    """A previous install's files, and config pointed at where they would go."""
+    home = tmp_path / "home"
+    home.mkdir()
+    module_file = fake_env(tmp_path / "env")
+    old = module_file.resolve().parent.parent.parent
+    _write_client(old / "config")
+    _write_tokens(old / "config")
+    db.get_db(old / "withings.db").close()
+    layout = config.resolve_layout(module_file, home, {})
+    plan = config.plan_migration(module_file, layout, os.getuid() if _POSIX else None)
+    assert [len(part.moves) for part in plan.parts] == [1, 2]
+    monkeypatch.setattr(config, "CONFIG_DIR", layout.config_dir)
+    monkeypatch.setattr(config, "DB_PATH", layout.db_path)
+    monkeypatch.setattr(config, "WITHINGS_CLIENT_PATH", layout.config_dir / "withings_client.json")
+    monkeypatch.setattr(config, "WITHINGS_TOKENS_PATH", layout.config_dir / "withings_tokens.json")
+    monkeypatch.setattr(config, "pending_migration", lambda: plan)
+    return tmp_path, plan
+
+
+class TestAPendingMove:
+    """`doctor` reports a move the next start will make, and makes none itself."""
+
+    def _checks(self):
+        return doctor.check_environment() + doctor.check_credentials() + doctor.check_database()
+
+    def test_it_is_reported_and_auth_is_not_advised(self, pending):
+        findings = self._checks()
+        reported = _named(findings, "previous install")[0].detail
+        assert "will be moved here on the next start" in reported
+        assert "withings-mcp auth" not in _advice(findings)
+        assert doctor.exit_code(findings) == 0
+        for name in ("app config", "credentials", "database"):
+            assert [(f.severity, "moves it there" in f.detail) for f in _named(findings, name)] == [
+                (doctor.OK, True)
+            ]
+
+    def test_without_it_the_same_missing_files_advise_auth(self, pending, monkeypatch):
+        monkeypatch.setattr(config, "pending_migration", lambda: None)
+        findings = self._checks()
+        assert not _named(findings, "previous install")
+        assert "Run `withings-mcp auth`" in _advice(findings)
+
+    def test_nothing_is_moved_or_created(self, pending):
+        tmp_path, _ = pending
+        before = _snapshot(tmp_path)
+        doctor.run_checks()
+        assert _snapshot(tmp_path) == before
+
+    @pytest.mark.parametrize(
+        "part, reason, redo",
+        [
+            ("sign-in", "a file there is a symlink", "withings-mcp auth"),
+            ("sign-in", "a file there belongs to another user", "withings-mcp auth"),
+            ("cache", "a file there is not a regular file", "withings-mcp sync"),
+            ("cache", "its folder can be written by any user", "withings-mcp sync"),
+        ],
+    )
+    def test_a_refused_part_is_reported_with_its_reason(
+        self, pending, monkeypatch, part, reason, redo
+    ):
+        left = (Path("an-old-env") / "config" / "withings_tokens.json",)
+        refused = config.Plan(
+            (config.Part(part, "refused", (), Path("m"), reason, sources=left),), None
+        )
+        monkeypatch.setattr(config, "pending_migration", lambda: refused)
+        (found,) = _named(doctor.check_environment(), "previous install")
+        assert found.severity == doctor.WARN
+        assert found.detail == (
+            f"The {part} from a previous install is left at {left[0]}, because {reason}."
+        )
+        assert f"`{redo}`" in found.fix
+        assert "clears this warning" in found.fix
+
+    def test_a_cache_waiting_on_one_that_holds_data_names_both_and_the_way_out(
+        self, pending, monkeypatch
+    ):
+        left = (Path("an-old-env") / "withings.db",)
+        waiting = config.Plan((config.Part("cache", "waiting", (), Path("m"), sources=left),), None)
+        monkeypatch.setattr(config, "pending_migration", lambda: waiting)
+        (found,) = _named(doctor.check_environment(), "previous install")
+        assert found.severity == doctor.WARN
+        assert str(left[0]) in found.detail and str(config.DB_PATH) in found.detail
+        assert "already holds data" in found.detail
+        assert "clears this warning" in found.fix
+
+    @pytest.mark.parametrize(
+        "there", [pytest.param("a-pipe", marks=skip_non_posix), "a-cache-in-wal-mode"]
+    )
+    def test_a_cache_path_that_cannot_be_filled_is_not_said_to_hold_data(
+        self, tmp_path, monkeypatch, there
+    ):
+        home = tmp_path / "home"
+        home.mkdir()
+        module_file = fake_env(tmp_path / "env")
+        old = module_file.resolve().parent.parent.parent / "withings.db"
+        db.get_db(old).close()
+        layout = config.resolve_layout(module_file, home, {})
+        if there == "a-pipe":
+            layout.db_path.parent.mkdir(parents=True)
+            os.mkfifo(layout.db_path)
+        else:
+            conn = db.get_db(layout.db_path)
+            assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+            conn.close()
+        monkeypatch.setattr(config, "DB_PATH", layout.db_path)
+        monkeypatch.setattr(
+            config, "pending_migration", lambda: config.plan_migration(module_file, layout, None)
+        )
+        found = []
+        runner = threading.Thread(
+            target=lambda: found.extend(_named(doctor.check_environment(), "previous install")),
+            daemon=True,
+        )
+        try:
+            runner.start()
+            runner.join(timeout=30)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(os.open(layout.db_path, os.O_WRONLY | os.O_NONBLOCK))
+
+        assert not runner.is_alive(), "doctor hung on a pipe at the cache path"
+        (finding,) = found
+        assert finding.severity == doctor.WARN
+        assert str(old) in finding.detail and str(layout.db_path) in finding.detail
+        assert "could not be read as an empty cache" in finding.detail
+        for cause in (
+            "it is not a regular file",
+            "this user cannot look at it",
+            "SQLite cannot read it",
+            "it is in WAL mode",
+            "a sync held it locked",
+        ):
+            assert cause in finding.detail
+        assert "holds data" not in finding.detail
+        assert "If a sync was running" in finding.fix
+        assert "clears this warning" in finding.fix
+
+    def test_an_empty_cache_about_to_be_filled_is_not_sent_to_sync(self, tmp_path, monkeypatch):
+        home = tmp_path / "home"
+        home.mkdir()
+        module_file = fake_env(tmp_path / "env")
+        old = module_file.resolve().parent.parent.parent
+        conn = sqlite3.connect(old / "withings.db")
+        conn.execute("CREATE TABLE t (v TEXT)")
+        conn.execute("INSERT INTO t VALUES ('a fictional row')")
+        conn.commit()
+        conn.close()
+        layout = config.resolve_layout(module_file, home, {})
+        conn = db.get_db(layout.db_path)
+        db.log_sync(conn, "body", "auth_error", notes="a sync turned away by the move lock")
+        conn.close()
+        plan = config.plan_migration(module_file, layout, os.getuid() if _POSIX else None)
+        assert plan.parts[0].replaces
+        monkeypatch.setattr(config, "DB_PATH", layout.db_path)
+        monkeypatch.setattr(config, "pending_migration", lambda: plan)
+
+        findings = doctor.run_checks()
+
+        cache = _named(findings, "cache")
+        assert [f.severity for f in cache] == [doctor.OK]
+        assert "brings the previous install's cache" in cache[0].detail
+        assert "withings-mcp sync" not in _advice(cache)
+        # A cache that cannot be copied stays empty at every start, so its log
+        # is the only sign that sign-in is failing.
+        (log,) = _named(findings, "sync log")
+        assert log.severity == doctor.FAIL
+        assert "If the next start brings the previous install's cache across" in log.detail
+
+        monkeypatch.setattr(config, "pending_migration", lambda: None)
+        (log,) = _named(doctor.run_checks(), "sync log")
+        assert "previous install" not in log.detail
+
+    def test_the_move_is_planned_once_per_run(self, pending, monkeypatch):
+        _, plan = pending
+        calls = []
+        monkeypatch.setattr(config, "pending_migration", lambda: calls.append(1) or plan)
+        findings = doctor.run_checks()
+        assert len(calls) == 1
+        assert _named(findings, "previous install")
+
+    def test_a_planner_that_raises_costs_only_the_report_of_the_move(self, pending, monkeypatch):
+        def broken():
+            raise OSError("unreadable")
+
+        monkeypatch.setattr(config, "pending_migration", broken)
+        findings = doctor.run_checks()
+        assert not [f for f in findings if f.name.startswith("check_")]
+        assert _named(findings, "app config")
+
+
+_DOCTOR = """
+import sys
+from withings_mcp import cli
+sys.argv = ["withings-mcp", "doctor"]
+cli.main()
+"""
+
+
+class TestTheCommandOnAnInstalledCopy:
+    """The real `doctor`, imported from a copy in a fake installed tree."""
+
+    def _run(self, tmp_path, plant):
+        site = install_copy(purelib(tmp_path / "env", "venv"))
+        home = tmp_path / "home"
+        home.mkdir()
+        if plant:
+            old = site.parent
+            _write_client(old / "config")
+            _write_tokens(old / "config")
+        before = _snapshot(tmp_path)
+        result = run_child(site, home, _DOCTOR)
+        assert _snapshot(tmp_path) == before, "doctor changed files"
+        return result.stdout
+
+    def test_a_pending_move_is_reported_without_auth_advice(self, tmp_path):
+        out = self._run(tmp_path, plant=True)
+        assert "(default for an installed package)" in out
+        assert "will be moved here on the next start" in out
+        assert "Run `withings-mcp auth`" not in out
+        assert "Re-run `withings-mcp auth`" not in out
+
+    def test_with_nothing_to_move_auth_is_advised(self, tmp_path):
+        out = self._run(tmp_path, plant=False)
+        assert "will be moved" not in out
+        assert "Run `withings-mcp auth`" in out
+
+    @skip_as_root
+    @skip_non_posix
+    def test_a_home_directory_that_cannot_take_the_files_is_reported(self, tmp_path):
+        site = install_copy(purelib(tmp_path / "env", "venv"))
+        home = tmp_path / "home"
+        home.mkdir()
+        os.chmod(home, 0o500)
+        try:
+            out = run_child(site, home, _DOCTOR).stdout
+        finally:
+            os.chmod(home, 0o700)
+        assert "so the old location in this environment is used" in out
+        assert "(the old location in this environment, as the home folder could not take it)" in out
+        assert "(default for an installed package)" not in out
 
 
 class TestOpenFailureIsNotCalledCorruption:

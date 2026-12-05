@@ -17,8 +17,9 @@ rather than incidental:
 
 Of this package only `config` and `db` are imported: nothing here calls
 `auth.refresh_token`, which sends the stored refresh token and rewrites the
-token file. A diagnostic that did that could disturb whichever host legitimately
-owns the credentials.
+token file, or `migrate`, which moves a previous install's files. A diagnostic
+that did either could disturb whichever host legitimately owns the credentials.
+A pending move is planned, read-only, and reported.
 """
 
 import json
@@ -93,19 +94,54 @@ def _reference_schema() -> dict[str, set[str]]:
         conn.close()
 
 
-def _describe_path_source(env_var: str) -> str:
-    """Say where a path came from, matching how config.py actually resolves it.
+def _describe_path_source(variable: str, is_default: bool, fell_back: bool, path: Path) -> str:
+    """Say where a path came from, as config decided it at import.
 
-    config.py reads the variable with a plain `os.environ.get`, so an empty
-    value is still an override - it resolves to `Path("")`, the current
-    directory. Testing truthiness here would report that as the default and
-    send the reader looking for the wrong fault.
+    An empty variable is still an override: it resolves to `Path("")`, the
+    working directory. Reporting that as the default would send the reader
+    looking for the wrong fault.
     """
-    if env_var not in os.environ:
-        return "default"
-    if not os.environ[env_var]:
-        return f"${env_var} is set but empty, so the path resolves to the working directory"
-    return f"from ${env_var}"
+    if fell_back:
+        return "the old location in this environment, as the home folder could not take it"
+    if is_default:
+        return f"default for {'an installed package' if config.INSTALLED else 'a source checkout'}"
+    if path == Path(""):
+        return f"${variable} is set, and resolves to the working directory"
+    return f"from ${variable}"
+
+
+_UNPLANNED = object()
+# The plan `run_checks` made for this run, which every check reads.
+_plan_for_run = _UNPLANNED
+
+
+def _pending():
+    """The move from a previous install the next start would make, or None.
+
+    A planner that fails costs only this report, not the checks that use it.
+    """
+    if _plan_for_run is not _UNPLANNED:
+        return _plan_for_run
+    try:
+        return config.pending_migration()
+    except Exception:
+        return None
+
+
+def _will_be_moved_to(path) -> bool:
+    plan = _pending()
+    return plan is not None and any(
+        dst == path for part in plan.parts if part.status == "move" for _, _, dst in part.moves
+    )
+
+
+def _arriving(name, path):
+    return Finding(
+        name,
+        OK,
+        f"{path.name} is not at {path} yet; the next start of the server, `auth` or "
+        "`sync` moves it there from a previous install.",
+    )
 
 
 def _timestamp_or_none(value) -> datetime | None:
@@ -131,22 +167,94 @@ def _timestamp_or_none(value) -> datetime | None:
 
 
 def check_environment() -> list[Finding]:
-    return [
-        Finding(
-            "config path",
-            OK,
-            f"{config.CONFIG_DIR} ({_describe_path_source('WITHINGS_MCP_CONFIG_DIR')})",
-        ),
-        Finding(
-            "database path",
-            OK,
-            f"{config.DB_PATH} ({_describe_path_source('WITHINGS_MCP_DB_PATH')})",
-        ),
+    config_source = _describe_path_source(
+        config.CONFIG_DIR_VARIABLE,
+        config.CONFIG_DIR_IS_DEFAULT,
+        config.CONFIG_DIR_FELL_BACK,
+        config.CONFIG_DIR,
+    )
+    db_source = _describe_path_source(
+        config.DB_PATH_VARIABLE, config.DB_PATH_IS_DEFAULT, config.DB_PATH_FELL_BACK, config.DB_PATH
+    )
+    findings = [
+        Finding("config path", OK, f"{config.CONFIG_DIR} ({config_source})"),
+        Finding("database path", OK, f"{config.DB_PATH} ({db_source})"),
     ]
+    if config.FELL_BACK:
+        fell_back = config.fell_back_folders()
+        folders = " or ".join(folder for folder, _ in fell_back)
+        variables = " and ".join(variable for _, variable in fell_back)
+        findings.append(
+            Finding(
+                "location",
+                WARN,
+                f"{folders} could not be used, so the old location in this environment is used.",
+                f"Let this user create or write {'it' if len(fell_back) == 1 else 'them'}, "
+                f"or set {variables} to where the files should go.",
+            )
+        )
+    plan = _pending()
+    for part in plan.parts if plan is not None else ():
+        findings.extend(_describe_part(part))
+    return findings
+
+
+def _describe_part(part) -> list[Finding]:
+    """What a previous install's sign-in or cache is waiting on, if anything."""
+    redo = "withings-mcp auth" if part.name == "sign-in" else "withings-mcp sync"
+    left = ", ".join(str(path) for path in part.sources)
+    if part.status == "refused":
+        return [
+            Finding(
+                "previous install",
+                WARN,
+                f"The {part.name} from a previous install is left at {left}, "
+                f"because {part.reason}.",
+                "If you trust those files, move them to the paths above yourself. "
+                f"Otherwise delete them and run `{redo}`. Either clears this warning.",
+            )
+        ]
+    if part.status == "waiting" and part.reason == config.CANNOT_FILL:
+        return [
+            Finding(
+                "previous install",
+                WARN,
+                f"A previous install's cache at {left} is left where it is, because "
+                f"{config.DB_PATH} could not be read as an empty cache: it is not a regular "
+                "file, this user cannot look at it, SQLite cannot read it, it is in WAL mode, "
+                "or a sync held it locked. Neither is changed.",
+                "If a sync was running, run this again once it has finished. Otherwise move "
+                "what is at that path out of the way and the next start brings the old cache "
+                "there, or delete the old cache. Either clears this warning.",
+            )
+        ]
+    if part.status == "waiting":
+        return [
+            Finding(
+                "previous install",
+                WARN,
+                f"A previous install's cache at {left} is left where it is, because the "
+                f"cache at {config.DB_PATH} already holds data. Neither is changed.",
+                "To keep the old one instead, stop the server and move it over this one "
+                "yourself. Deleting either one clears this warning.",
+            )
+        ]
+    if part.status == "move":
+        return [
+            Finding(
+                "previous install",
+                OK,
+                f"The {part.name} from a previous install will be moved here on the next "
+                "start of the server, `auth` or `sync`.",
+            )
+        ]
+    return []
 
 
 def _check_client_file() -> list[Finding]:
     path = config.WITHINGS_CLIENT_PATH
+    if not path.exists() and _will_be_moved_to(path):
+        return [_arriving("app config", path)]
     if not path.exists():
         return [
             Finding(
@@ -199,6 +307,8 @@ def _check_client_file() -> list[Finding]:
 
 def _check_token_file() -> list[Finding]:
     path = config.WITHINGS_TOKENS_PATH
+    if not path.exists() and _will_be_moved_to(path):
+        return [_arriving("credentials", path)]
     if not path.exists():
         return [
             Finding(
@@ -345,6 +455,8 @@ def check_credentials() -> list[Finding]:
 
 def check_database() -> list[Finding]:
     path = config.DB_PATH
+    if not path.exists() and _will_be_moved_to(path):
+        return [_arriving("database", path)]
     if not path.exists():
         return [
             Finding(
@@ -411,7 +523,17 @@ def check_database() -> list[Finding]:
                     )
                 ]
             findings.extend(_check_schema(conn))
-            findings.extend(_check_freshness(conn))
+            if _will_be_moved_to(path):
+                findings.append(
+                    Finding(
+                        "cache",
+                        OK,
+                        "holds no data yet; the next start of the server, `auth` or `sync` "
+                        "brings the previous install's cache across.",
+                    )
+                )
+            else:
+                findings.extend(_check_freshness(conn))
     except sqlite3.OperationalError:
         # Split from DatabaseError below on purpose. SQLite raises this when it
         # cannot open or read the file - locked by a running sync, or blocked by
@@ -561,7 +683,8 @@ def check_sync_health() -> list[Finding]:
     cache. The log is the only in-band record that this is happening.
     """
     path = config.DB_PATH
-    if not path.exists():
+    # Not opened unless it is a regular file: SQLite waits on a pipe for a writer.
+    if not path.is_file():
         return []
 
     try:
@@ -595,12 +718,18 @@ def check_sync_health() -> list[Finding]:
 
     types = ", ".join(sorted(r["data_type"] for r in failing))
     auth = [r for r in failing if r["status"] == "auth_error"]
+    replaced = (
+        " If the next start brings the previous install's cache across, that cache's log "
+        "replaces this one."
+        if _will_be_moved_to(path)
+        else ""
+    )
     return [
         Finding(
             "sync log",
             FAIL if auth else WARN,
             f"Last sync failed for: {types} ({'auth' if auth else 'error'}, most recent "
-            f"{max(r['synced_at'] for r in failing)}).",
+            f"{max(r['synced_at'] for r in failing)}).{replaced}",
             "Run `withings-mcp auth` if this is an auth failure, then `withings-mcp sync "
             "--days N` to backfill what was missed.",
         )
@@ -656,29 +785,34 @@ def check_auth_prerequisites() -> list[Finding]:
 
 
 def run_checks() -> list[Finding]:
+    global _plan_for_run
+    _plan_for_run = _pending()
     findings = []
-    for check in (
-        check_environment,
-        check_credentials,
-        check_database,
-        check_sync_health,
-        check_auth_prerequisites,
-    ):
-        try:
-            findings.extend(check())
-        except Exception as e:
-            # A diagnostic that dies on a broken setup is worthless precisely
-            # when it is needed, so no single check may end the run. Only the
-            # exception type is reported: these checks read files containing
-            # tokens, and a message built from file content could carry one.
-            findings.append(
-                Finding(
-                    check.__name__,
-                    FAIL,
-                    f"This check could not run ({type(e).__name__}).",
-                    "Please report this as a bug.",
+    try:
+        for check in (
+            check_environment,
+            check_credentials,
+            check_database,
+            check_sync_health,
+            check_auth_prerequisites,
+        ):
+            try:
+                findings.extend(check())
+            except Exception as e:
+                # A diagnostic that dies on a broken setup is worthless precisely
+                # when it is needed, so no single check may end the run. Only the
+                # exception type is reported: these checks read files containing
+                # tokens, and a message built from file content could carry one.
+                findings.append(
+                    Finding(
+                        check.__name__,
+                        FAIL,
+                        f"This check could not run ({type(e).__name__}).",
+                        "Please report this as a bug.",
+                    )
                 )
-            )
+    finally:
+        _plan_for_run = _UNPLANNED
     return findings
 
 
