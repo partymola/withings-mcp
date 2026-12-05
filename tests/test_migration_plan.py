@@ -507,6 +507,19 @@ def test_without_tokens_the_newest_client_file_then_the_newest_database_decides(
     assert _labels(_plan(module_file, home)) == expected
 
 
+def test_the_source_is_chosen_only_by_the_parts_still_open(tmp_path, home):
+    """With the sign-in done, a sibling's newer token says nothing about where the cache is."""
+    cache = _cache(tmp_path)
+    module_file = _env(cache / "archive-v0" / "running")
+    _plant(_env(cache / "archive-v0" / "a"), ("token",), mtime=2_000, label="a")
+    _plant(_env(cache / "archive-v0" / "b"), ("db",), mtime=1_000, label="b")
+    marker = _new(home)["config_marker"]
+    marker.parent.mkdir(parents=True)
+    marker.write_text("")
+
+    assert _labels(_plan(module_file, home)) == ["b-db"]
+
+
 def test_a_tie_is_broken_by_the_path(tmp_path, home):
     cache = _cache(tmp_path)
     module_file = _env(cache / "archive-v0" / "running")
@@ -640,6 +653,22 @@ def test_a_source_that_could_be_planted_is_not_moved_and_only_its_part_stops(
 
     assert _parts(plan) == parts
     assert all(p.moves == () for p in plan.parts if p.status == "refused")
+
+
+def test_where_files_have_no_owners_only_what_kind_of_file_it_is_is_checked(tmp_path, home):
+    """As on Windows, where the planner is given no uid."""
+    module_file = _env(tmp_path / "env")
+    root = _plant(module_file)
+    (root / _REL["token"]).unlink()
+    (root / _REL["token"]).mkdir()
+
+    plan = _plan(module_file, home, uid=None)
+
+    assert plan.uid is None
+    assert _parts(plan) == {
+        "cache": ("move", None),
+        "sign-in": ("refused", "a file there is not a regular file"),
+    }
 
 
 @skip_non_posix
