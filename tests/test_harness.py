@@ -121,5 +121,5 @@ def test_an_unclassified_call_fails_rather_than_passing_unwatched(tripwire):
 
 
 def test_the_watched_modules_run_through_the_tripwire(tripwire):
-    watched = [config.os]
+    watched = [config.os, config.sqlite3]
     assert all(getattr(module, "_tripwire", None) is tripwire for module in watched)

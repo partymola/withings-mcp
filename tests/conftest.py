@@ -5,6 +5,7 @@ installed copy, or another tree's source, stops at once rather than running.
 """
 
 import os
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -33,4 +34,5 @@ def tripwire(tmp_path_factory):
     wire = isolation.Tripwire(roots, pytest.fail)
     with pytest.MonkeyPatch.context() as patcher:
         patcher.setattr(config, "os", wire.module(os))
+        patcher.setattr(config, "sqlite3", wire.module(sqlite3))
         yield wire
