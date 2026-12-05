@@ -26,9 +26,14 @@ from withings_mcp.helpers import require_auth
 
 #: Exceptions deliberately left for `mcp` to mask, named so that leaving the
 #: base off stays a decision rather than an omission. Fully qualified, or an
-#: entry would exempt that bare name in every module at once. Empty today:
-#: every exception class this package defines is written for the model to read.
-_NOT_MODEL_FACING: frozenset[str] = frozenset()
+#: entry would exempt that bare name in every module at once.
+_NOT_MODEL_FACING: frozenset[str] = frozenset(
+    {
+        # Raised and caught inside the move at start-up, before any tool runs;
+        # only its name reaches the log.
+        "withings_mcp.migrate.MoveAbandoned",
+    }
+)
 
 
 class TestWhichErrorsAreExplainedToTheModel:

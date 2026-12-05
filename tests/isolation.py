@@ -84,6 +84,7 @@ TOUCHES = {
     "mkdir": lambda a, k: a[:1],
     "makedirs": lambda a, k: a[:1],
     "chmod": lambda a, k: a[:1],
+    "fchmod": lambda a, k: [],
     "open": lambda a, k: a[:1],
     "mkstemp": lambda a, k: [k.get("dir")],
     "connect": lambda a, k: [_sqlite_target(a[0])],

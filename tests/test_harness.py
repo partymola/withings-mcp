@@ -16,7 +16,7 @@ import pytest
 
 import withings_mcp
 from tests import isolation
-from withings_mcp import config
+from withings_mcp import config, migrate
 
 _REPO = Path(__file__).resolve().parents[1]
 
@@ -62,7 +62,7 @@ def test_a_path_into_the_checkout_is_reported():
 
 # --- The tripwire ---------------------------------------------------------
 
-_PATHLESS = {"copyfileobj", "fsync"}
+_PATHLESS = {"copyfileobj", "fchmod", "fsync"}
 
 
 def _outside_call(name, inside, outside):
@@ -120,6 +120,13 @@ def test_an_unclassified_call_fails_rather_than_passing_unwatched(tripwire):
         tripwire.module(shutil).rmtree
 
 
-def test_the_watched_modules_run_through_the_tripwire(tripwire):
-    watched = [config.os, config.sqlite3]
+def test_the_mover_and_the_directory_helper_run_through_the_tripwire(tripwire):
+    watched = [
+        migrate.os,
+        migrate.tempfile,
+        migrate.sqlite3,
+        migrate.shutil,
+        config.os,
+        config.sqlite3,
+    ]
     assert all(getattr(module, "_tripwire", None) is tripwire for module in watched)

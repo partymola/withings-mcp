@@ -1,5 +1,7 @@
 """Tests for the withings-mcp command-line entry point."""
 
+import argparse
+import logging
 from importlib.metadata import version
 from unittest.mock import Mock, patch
 
@@ -168,3 +170,72 @@ def test_doctor_subcommand_does_not_start_server():
             main.main()
 
     run_mock.assert_not_called()
+
+
+def _calls_in_order(argv, parsed=None):
+    """Run main and return the names of the recorded calls, in order."""
+    order = Mock()
+    order.run_sync.return_value = {}
+    order.run_doctor.return_value = 0
+    patches = [
+        patch("sys.argv", ["withings-mcp", *argv]),
+        patch.object(main.migrate, "run", order.move),
+        patch.object(main.mcp, "run", order.serve),
+        patch("withings_mcp.auth.setup_auth", order.setup_auth),
+        patch.object(main.sync_tools, "run_sync", order.run_sync),
+        patch("withings_mcp.doctor.run_doctor", order.run_doctor),
+    ]
+    if parsed is not None:
+        patches.append(patch.object(argparse.ArgumentParser, "parse_args", return_value=parsed))
+    for p in patches:
+        p.start()
+    try:
+        main.main()
+    except SystemExit:
+        pass
+    finally:
+        for p in reversed(patches):
+            p.stop()
+    return [call[0] for call in order.mock_calls]
+
+
+@pytest.mark.parametrize(
+    "argv, parsed, then",
+    [
+        ([], None, "serve"),
+        (["auth"], None, "setup_auth"),
+        (["sync"], None, "run_sync"),
+        (["unreached"], argparse.Namespace(cmd=None), "serve"),
+    ],
+    ids=["server", "auth", "sync", "server-after-parsing"],
+)
+def test_the_move_runs_before_the_server_auth_and_sync(argv, parsed, then):
+    assert _calls_in_order(argv, parsed)[:2] == ["move", then]
+
+
+@pytest.mark.parametrize("argv", [["doctor"], ["--version"], ["auth", "--version"]])
+def test_doctor_and_version_never_move_anything(argv):
+    assert "move" not in _calls_in_order(argv)
+
+
+@pytest.mark.parametrize(
+    "argv, then",
+    [([], "serve"), (["auth"], "setup_auth"), (["sync"], "run_sync")],
+    ids=["server", "auth", "sync"],
+)
+def test_a_move_that_raises_does_not_stop_the_start(argv, then, caplog):
+    order = Mock()
+    order.run_sync.return_value = {}
+    with (
+        patch("sys.argv", ["withings-mcp", *argv]),
+        patch.object(main.migrate.config, "pending_migration", side_effect=RuntimeError("x")),
+        patch.object(main.mcp, "run", order.serve),
+        patch("withings_mcp.auth.setup_auth", order.setup_auth),
+        patch.object(main.sync_tools, "run_sync", order.run_sync),
+        caplog.at_level(logging.INFO, logger="withings_mcp.migrate"),
+    ):
+        main.main()
+    assert [call[0] for call in order.mock_calls] == [then]
+    assert [r.getMessage() for r in caplog.records] == [
+        "could not look for files from the previous install's location (RuntimeError)"
+    ]

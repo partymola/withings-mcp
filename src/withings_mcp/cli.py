@@ -20,6 +20,8 @@ logging.basicConfig(
     stream=sys.stderr,
 )
 
+from withings_mcp import migrate  # noqa: E402
+
 # Import MCP instance and register all tools
 from withings_mcp.mcp_instance import mcp  # noqa: E402
 from withings_mcp.tools import (
@@ -43,6 +45,7 @@ def _add_version_argument(parser):
 
 def main():
     if len(sys.argv) == 1:
+        migrate.run()
         mcp.run(transport="stdio")
         return
 
@@ -73,6 +76,10 @@ def main():
     )
 
     args = parser.parse_args()
+
+    # `doctor` reports a pending move rather than making it.
+    if args.cmd != "doctor":
+        migrate.run()
 
     if args.cmd == "auth":
         from withings_mcp.auth import setup_auth
