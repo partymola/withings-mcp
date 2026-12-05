@@ -185,3 +185,70 @@ def test_a_child_whose_copy_is_a_link_into_this_checkout_runs_nothing(tmp_path):
     assert ran.returncode != 0
     assert "ran" not in ran.stdout
     assert "rather than the copy" in ran.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink needs a privilege on Windows")
+def test_a_child_whose_copy_has_one_module_linked_into_this_checkout_runs_nothing(tmp_path):
+    site, home = _child_tree(tmp_path)
+    (site / "withings_mcp" / "config.py").unlink()
+    (site / "withings_mcp" / "config.py").symlink_to(_REPO / "src" / "withings_mcp" / "config.py")
+    ran = run_child(site, home, "print('ran')")
+    assert ran.returncode != 0
+    assert "ran" not in ran.stdout
+    assert "config.py is a link out of the copy" in ran.stderr
+
+
+def test_a_child_is_refused_a_home_outside_the_temp_dir(tmp_path):
+    """Named beside the temp dir rather than as this checkout, which a clone can put inside it.
+
+    The refusal comes before anything runs, so the folder is never made.
+    """
+    site, _ = _child_tree(tmp_path)
+    outside = Path(tempfile.gettempdir()).resolve().parent / "withings-mcp-not-the-temp-dir"
+    with pytest.raises(ValueError, match="a child's home must be under"):
+        run_child(site, outside, "print('ran')")
+    assert not outside.exists()
+
+
+def test_a_child_cannot_read_stdin_or_reach_the_network(tmp_path, monkeypatch):
+    """A prompt fails at once, and a request goes to a port nothing listens on.
+
+    A NO_PROXY in the suite's own environment would let requests past. The
+    suite's own stdin is given an answer for the length of the run, since
+    pytest points it at an empty file, which would hide a child inheriting it.
+    """
+    monkeypatch.setenv("NO_PROXY", "*")
+    monkeypatch.setenv("no_proxy", "*")
+    site, home = _child_tree(tmp_path)
+    answer = tmp_path / "an-answer"
+    answer.write_text("an answer nothing should read\n")
+    code = (
+        "import urllib.request\n"
+        "try:\n"
+        "    input()\n"
+        "except EOFError:\n"
+        "    print('no stdin')\n"
+        "try:\n"
+        "    urllib.request.urlopen('https://wbsapi.withings.net/v2/measure', timeout=5)\n"
+        "except OSError as e:\n"
+        "    print(type(getattr(e, 'reason', e)).__name__)\n"
+    )
+    try:
+        saved = os.dup(0)
+    except OSError:
+        saved = None  # the suite ran with no stdin, so the answer opens as 0 itself
+    given = os.open(answer, os.O_RDONLY)
+    try:
+        if given != 0:
+            os.dup2(given, 0)
+        ran = run_child(site, home, code)
+    finally:
+        if saved is None:
+            os.close(0)
+        else:
+            os.dup2(saved, 0)
+            os.close(saved)
+        if given != 0:
+            os.close(given)
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.split() == ["no", "stdin", "ConnectionRefusedError"]

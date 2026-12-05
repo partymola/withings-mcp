@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import tempfile
 from pathlib import Path
 
 from withings_mcp import config
@@ -24,7 +25,22 @@ import withings_mcp
 assert pathlib.Path(withings_mcp.__file__).resolve().is_relative_to(
     pathlib.Path({site!r}).resolve()
 ), "imported " + withings_mcp.__file__ + " rather than the copy"
+for _file in (pathlib.Path({site!r}) / "withings_mcp").rglob("*"):
+    assert _file.resolve().is_relative_to(pathlib.Path({site!r}).resolve()), (
+        str(_file) + " is a link out of the copy"
+    )
 """
+# Where a child's requests go: nothing listens on the discard port, so a call
+# to Withings fails at once instead of sending a test's tokens to it.
+_NO_NETWORK = "http://127.0.0.1:9"
+_PROXY_VARIABLES = (
+    "http_proxy",
+    "https_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "all_proxy",
+)
 
 
 def purelib(root, scheme):
@@ -61,8 +77,17 @@ def run_child(site, home, code, env=None):
     the home directory is `home`. The home variables are set over the
     suite's own, which point into its sandbox, never removed first, since a
     child has no tripwire. `-B` keeps bytecode out of it.
+
+    `home` must be in the system temp dir, where pytest's own are. Stdin is
+    closed, so a prompt fails rather than waiting for the timeout, and every
+    request goes to a proxy that refuses it.
     """
-    child_env = {k: v for k, v in os.environ.items() if not k.startswith(("WITHINGS_MCP_", "XDG_"))}
+    temp = Path(tempfile.gettempdir()).resolve()
+    if not Path(home).resolve().is_relative_to(temp):
+        raise ValueError(f"a child's home must be under {temp}, not {home}")
+    dropped = ("WITHINGS_MCP_", "XDG_", "NO_PROXY", "no_proxy")
+    child_env = {k: v for k, v in os.environ.items() if not k.startswith(dropped)}
+    child_env.update(dict.fromkeys(_PROXY_VARIABLES, _NO_NETWORK))
     drive, rest = os.path.splitdrive(str(home))
     child_env.update(
         HOME=str(home),
@@ -77,6 +102,7 @@ def run_child(site, home, code, env=None):
         [sys.executable, "-I", "-B", "-c", _PRELUDE.format(site=str(site), home=str(home)) + code],
         env=child_env,
         cwd=home,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=120,
