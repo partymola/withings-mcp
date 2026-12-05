@@ -69,7 +69,7 @@ uv pip install -e .
 .venv/bin/withings-mcp auth
 ```
 
-This opens your browser for Withings authorization. After approving, tokens are saved locally in `config/`.
+This opens your browser for Withings authorization. After approving, tokens are saved locally (see [Configuration](#configuration) for where).
 
 ### 3. Register with Claude Code
 
@@ -105,10 +105,22 @@ withings-mcp --version    Print the installed package version
 
 ## Configuration
 
-| Environment Variable | Default | Description |
-|---------------------|---------|-------------|
-| `WITHINGS_MCP_CONFIG_DIR` | `./config/` | Directory for credentials and tokens |
-| `WITHINGS_MCP_DB_PATH` | `./withings.db` | SQLite database path |
+| Environment Variable | Default when installed | Default in a source checkout | Description |
+|---------------------|------------------------|------------------------------|-------------|
+| `WITHINGS_MCP_CONFIG_DIR` | `~/.config/withings-mcp` | `config/` in the checkout | Directory for the app's client secret and your tokens |
+| `WITHINGS_MCP_DB_PATH` | `~/.local/share/withings-mcp/withings.db` | `withings.db` in the checkout | SQLite database path |
+
+An installed package (pip, pipx, `uv tool`, uvx) uses the same two paths on Linux, macOS and Windows. On Windows `~` is your user folder. A package installed with `pip install --target` or `--home` counts as a source checkout. `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are not read. Set the two variables to keep the files anywhere else, as full paths. An empty `WITHINGS_MCP_CONFIG_DIR` means the working directory. An empty `WITHINGS_MCP_DB_PATH` is not a usable database path.
+
+`~/.config/withings-mcp` holds your tokens and the app's client secret. Keep it out of dotfile repositories and cloud sync.
+
+Older releases kept these files inside the Python environment. If that environment still exists after upgrading, the first start of the server, `auth` or `sync` moves the sign-in and the cache. Each one moves on its own. `withings-mcp doctor` shows which paths are in use and any move still to come.
+
+Each path is checked at every start. A path falls back when the home folder cannot take it. On Linux and macOS it also falls back when its folder exists and you cannot write to it. That start keeps the path inside the Python environment instead, and logs a line saying so. Under uvx that is the new version's environment in the uv cache, which a cache clean deletes.
+
+Where the filesystem can lock files, one start moves them at a time. Another start at the same moment, such as a second MCP client, leaves them to it.
+
+Uninstalling no longer removes the sign-in or the cache. To remove them, delete the two folders above.
 
 ## Example Prompts
 
@@ -126,7 +138,7 @@ withings-mcp --version    Print the installed package version
 # Install with dev dependencies
 uv pip install -e . && uv pip install pytest
 
-# Run tests (all use in-memory SQLite with fictional data)
+# Run tests (fictional data only, in temporary folders)
 .venv/bin/python -m pytest tests/ -v      # .venv\Scripts\python on Windows
 ```
 
@@ -134,7 +146,7 @@ uv pip install -e . && uv pip install pytest
 
 - **Read-only**: No tools modify data on Withings servers
 - **Local storage**: Health data stays in your local SQLite database
-- **Token storage**: OAuth tokens stored in `config/` (gitignored; created 0600 on POSIX - Windows ignores the mode and governs access by ACLs)
+- **Token storage**: OAuth tokens are stored in the config directory above. On POSIX the files are created 0600 and a new folder holding them 0700; Windows ignores the mode and governs access by ACLs. In a source checkout the directory is `config/`, which is gitignored
 - **Error messages**: Never contain health data values - only status codes
 - **Pre-commit hook**: An optional hook (`scripts/check-no-data.sh`) blocks database files, files under `config/` and large files from commits. It does not read file contents. Install it with the one-liner in [CONTRIBUTING.md](https://github.com/partymola/withings-mcp/blob/main/CONTRIBUTING.md)
 

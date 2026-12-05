@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- After upgrading, restart every MCP client before you run `auth` or `sync` by hand.
+- An installed package keeps your sign-in in `~/.config/withings-mcp`. It keeps its cache in `~/.local/share/withings-mcp`. These paths apply on Linux, macOS and Windows. A source checkout keeps its files in the checkout, as before.
+- If the previous install's environment still exists, the first start moves your sign-in and cache to these folders. If something stops the move, the next start tries again. `withings-mcp doctor` shows what is still to move.
+- Do you run two accounts from separate installs? Before upgrading, set each install's `WITHINGS_MCP_CONFIG_DIR` and `WITHINGS_MCP_DB_PATH`. Use the paths `withings-mcp doctor` shows. Otherwise both servers serve one account's health data.
+- To go back to an earlier release, first set those two variables to full paths, not `~`. The database one takes the file itself, ending in `withings.db`.
+- Keep `~/.config/withings-mcp` out of dotfile repositories and cloud sync. It holds the app's client secret.
+- Uninstalling no longer removes the sign-in or the cache. To remove them, delete the two folders.
+- A database path whose folder does not exist is now created.
+- New folders for the sign-in and the cache are open to you alone on Linux and macOS.
+- `withings-mcp doctor` says which default each path uses. It also lists anything a previous install left that the next start will move.
+- Run through uvx, `withings-mcp auth` suggests registering the server as `uvx withings-mcp`.
+
 ### Packaging
 
 - The repository no longer carries a Dockerfile. No image was ever published from it. Install from PyPI (`pip install withings-mcp` / `uvx withings-mcp`).
