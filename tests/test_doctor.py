@@ -99,6 +99,16 @@ def _advice(findings):
     return " ".join(f"{f.detail} {f.fix or ''}" for f in findings)
 
 
+# The way out for a cache in use that cannot be used, with no previous install's
+# cache to come. The sync comes before the clients start: their first read syncs
+# the default span, and `--days` reaches back on a type's first sync only.
+_SET_ASIDE = (
+    "Quit every MCP client, and move {} out of its folder. Then run `withings-mcp sync "
+    "--days N` to fetch N days of history, and start them again. Whatever the cache you moved "
+    "holds stays in that file. Or restore the database from a backup."
+)
+
+
 class TestNeverCreatesTheDatabase:
     """Invariant 1 and 2 - the reason the command exists.
 
@@ -367,7 +377,14 @@ class TestSchemaDrift:
         conn.execute("DROP TABLE workouts")
         conn.commit()
         conn.close()
-        assert _severities(doctor.check_database(), "schema") == {doctor.WARN}
+        (found,) = _named(doctor.check_database(), "schema")
+        assert found.severity == doctor.WARN
+        # Once a type has synced, a sync starts from its last success.
+        assert found.detail == (
+            "1 table(s) absent: workouts. They are recreated empty on the next open, and a "
+            "sync only fetches from each type's last success."
+        )
+        assert found.fix == _SET_ASIDE.format(db_path)
 
     def test_missing_column_fails(self, setup):
         """withings-mcp has no migration step, so a missing column stays missing."""
@@ -377,7 +394,15 @@ class TestSchemaDrift:
         conn.execute("CREATE TABLE activities (id INTEGER PRIMARY KEY, date TEXT NOT NULL)")
         conn.commit()
         conn.close()
-        assert doctor.FAIL in _severities(doctor.check_database(), "schema")
+        found = _named(doctor.check_database(), "schema")
+        lacking = "/".join(sorted(doctor._reference_schema()["activities"] - {"id", "date"}))
+        assert [(f.detail, f.fix) for f in found if f.severity == doctor.FAIL] == [
+            (
+                f"The database lacks columns this version uses: activities.{lacking}. "
+                "Syncing those tables will fail.",
+                _SET_ASIDE.format(db_path),
+            )
+        ]
 
     def test_corrupt_file_fails_without_raising(self, setup):
         _, db_path = setup
@@ -643,9 +668,14 @@ class TestSyncLog:
         assert _severities(doctor.check_sync_health(), "sync log") == {doctor.OK}
 
     def test_auth_failure_fails(self, setup):
+        """Plain `sync`: once a type has synced, a sync starts from its last success."""
         _, db_path = setup
         self._log(db_path, [("activity", "auth_error", None)])
-        assert doctor.FAIL in _severities(doctor.check_sync_health(), "sync log")
+        (found,) = _named(doctor.check_sync_health(), "sync log")
+        assert found.severity == doctor.FAIL
+        assert found.fix == (
+            "Run `withings-mcp auth` if this is an auth failure, then `withings-mcp sync`."
+        )
 
     def test_rate_limit_warns(self, setup):
         _, db_path = setup
@@ -656,6 +686,12 @@ class TestSyncLog:
         """A fault fixed last week must stop being reported."""
         _, db_path = setup
         self._log(db_path, [("activity", "error", "boom"), ("activity", "ok", None)])
+        assert _severities(doctor.check_sync_health(), "sync log") == {doctor.OK}
+
+    def test_a_backfill_mark_is_not_read_as_a_failure(self, setup):
+        """A merge writes one where the cache in use may have no row of that type yet."""
+        _, db_path = setup
+        self._log(db_path, [("activity", "backfill", None)])
         assert _severities(doctor.check_sync_health(), "sync log") == {doctor.OK}
 
     def test_absent_database_reports_nothing(self, setup):
@@ -725,8 +761,8 @@ class TestEveryCheckRuns:
 class TestUnreadableOrLockedDatabase:
     """A database that cannot be opened is not a corrupt one.
 
-    Both raise from sqlite3, and the corruption remedy is "delete it and
-    re-sync" - catastrophic advice for a healthy database owned by root.
+    Both raise from sqlite3, and the corruption remedy is to set the cache
+    aside - the wrong advice for a healthy database owned by root.
     """
 
     @skip_as_root
@@ -741,7 +777,7 @@ class TestUnreadableOrLockedDatabase:
             fixes = " ".join(f.fix or "" for f in _named(findings, "database"))
             assert doctor.FAIL in _severities(findings, "database")
             assert "not readable" in detail
-            assert "delete" not in fixes.replace("do not delete", "")
+            assert "delete" not in fixes.replace("Do not delete it.", "")
         finally:
             os.chmod(db_path, 0o600)
 
@@ -1024,16 +1060,16 @@ class TestAPendingMove:
         assert _snapshot(tmp_path) == before
 
     @pytest.mark.parametrize(
-        "part, reason, redo",
+        "part, reason, way_out",
         [
-            ("sign-in", "a file there is a symlink", "withings-mcp auth"),
-            ("sign-in", "a file there belongs to another user", "withings-mcp auth"),
-            ("cache", "a file there is not a regular file", "withings-mcp sync"),
-            ("cache", "its folder can be written by any user", "withings-mcp sync"),
+            ("sign-in", "a file there is a symlink", "run `withings-mcp auth`"),
+            ("sign-in", "a file there belongs to another user", "run `withings-mcp auth`"),
+            ("cache", "a file there is not a regular file", "move it out of that folder. Either"),
+            ("cache", "its folder can be written by any user", "that nobody else can write"),
         ],
     )
     def test_a_refused_part_is_reported_with_its_reason(
-        self, pending, monkeypatch, part, reason, redo
+        self, pending, monkeypatch, part, reason, way_out
     ):
         left = (Path("an-old-env") / "config" / "withings_tokens.json",)
         refused = config.Plan(
@@ -1045,25 +1081,338 @@ class TestAPendingMove:
         assert found.detail == (
             f"The {part} from a previous install is left at {left[0]}, because {reason}."
         )
-        assert f"`{redo}`" in found.fix
+        assert way_out in found.fix
         assert "clears this warning" in found.fix
+        if part == "cache":
+            # Deleting an old cache deletes the history it holds.
+            assert "delete" not in found.fix
 
-    def test_a_cache_waiting_on_one_that_holds_data_names_both_and_the_way_out(
-        self, pending, monkeypatch
-    ):
-        left = (Path("an-old-env") / "withings.db",)
-        waiting = config.Plan((config.Part("cache", "waiting", (), Path("m"), sources=left),), None)
-        monkeypatch.setattr(config, "pending_migration", lambda: waiting)
+    def _cache_part(self, monkeypatch, tmp_path, status, reason=None):
+        old = tmp_path / "an-old-env" / "withings.db"
+        moves = (("db", old, config.DB_PATH),) if status in ("move", "merge") else ()
+        part = config.Part("cache", status, moves, tmp_path / "data" / ".migrated", reason)
+        part = part._replace(sources=(old,))
+        monkeypatch.setattr(config, "pending_migration", lambda: config.Plan((part,), None))
         (found,) = _named(doctor.check_environment(), "previous install")
+        return found, old
+
+    @pytest.mark.parametrize("status", ["merge", "move"])
+    def test_a_cache_still_to_arrive_fails_only_once_a_start_has_tried(
+        self, pending, monkeypatch, tmp_path, status
+    ):
+        """A start that tries leaves its sign; one that succeeds leaves no plan.
+
+        The lock file is no such sign: 0.12.0 left one at every start that planned,
+        so doctor run before the first start of this release would read it as one.
+        """
+        found, old = self._cache_part(monkeypatch, tmp_path, status)
+        assert found.severity == doctor.OK
+        assert ("will be merged into this one" in found.detail) == (status == "merge")
+
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / ".move.lock").write_text("")
+        found, _ = self._cache_part(monkeypatch, tmp_path, status)
+        assert found.severity == doctor.OK, "the lock file 0.12.0 leaves read as a failed start"
+
+        sign = tmp_path / "data" / config.TRIED_NAME
+        other = "move" if status == "merge" else "merge"
+        for unrelated in (
+            b"",
+            config.attempt_record(status, tmp_path / "another-env" / "withings.db"),
+            config.attempt_record(other, old),
+            config.attempt_record(status, old) + b"-another",
+        ):
+            sign.write_bytes(unrelated)
+            found, _ = self._cache_part(monkeypatch, tmp_path, status)
+            assert found.severity == doctor.OK, f"a sign for another try read as tried: {unrelated}"
+
+        sign.write_bytes(config.attempt_record(status, old))
+        found, _ = self._cache_part(monkeypatch, tmp_path, status)
+        assert found.severity == doctor.FAIL
+        assert str(old) in found.detail and "a start has already tried" in found.detail
+        if status == "merge":
+            # The cache in use has synced, so `--days` would reach back no further.
+            assert (
+                f"quit every MCP client, and move {config.DB_PATH} out of its folder. Start "
+                "them again, and the next start brings the old cache there whole." in found.fix
+            )
+            assert "--days" not in found.fix
+        else:
+            assert f"quit every MCP client, and move {old} out of its folder" in found.fix
+            assert "sync --days N" in found.fix
+
+    @pytest.mark.skipif(not _POSIX, reason="a symlink needs a privilege on Windows")
+    def test_a_sign_that_is_a_link_is_not_followed(self, pending, monkeypatch, tmp_path):
+        found, old = self._cache_part(monkeypatch, tmp_path, "merge")
+        (tmp_path / "data").mkdir()
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.write_bytes(config.attempt_record("merge", old))
+        (tmp_path / "data" / config.TRIED_NAME).symlink_to(elsewhere)
+        found, _ = self._cache_part(monkeypatch, tmp_path, "merge")
+        assert found.severity == doctor.OK
+
+    def test_a_start_replaces_a_longer_sign_whole(self, tmp_path):
+        """Overwritten in part, the record would match no try, and no failure would show."""
+        from withings_mcp import migrate
+
+        folder = tmp_path / "data"
+        folder.mkdir()
+        old = tmp_path / "env" / "withings.db"
+        sign = folder / config.TRIED_NAME
+        sign.write_bytes(config.attempt_record("merge", tmp_path / ("a-longer-name" * 8)))
+        moves = (("db", old, folder / "withings.db"),)
+        migrate._note_attempt(config.Part("cache", "merge", moves, folder / ".migrated"))
+        assert sign.read_bytes() == config.attempt_record("merge", old)
+
+    @skip_non_posix
+    def test_a_pipe_at_the_sign_does_not_hang_doctor(self, pending, monkeypatch, tmp_path):
+        (tmp_path / "data").mkdir()
+        sign = tmp_path / "data" / config.TRIED_NAME
+        os.mkfifo(sign)
+        found = []
+        runner = threading.Thread(
+            target=lambda: found.extend(self._cache_part(monkeypatch, tmp_path, "merge")[:1]),
+            daemon=True,
+        )
+        try:
+            runner.start()
+            runner.join(timeout=30)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(os.open(sign, os.O_WRONLY | os.O_NONBLOCK))
+        assert not runner.is_alive(), "doctor waited on a pipe at the sign"
+        assert [f.severity for f in found] == [doctor.OK]
+
+    def test_a_damaged_cache_in_use_with_an_old_cache_waiting_is_not_sent_to_days(
+        self, tmp_path, monkeypatch
+    ):
+        """Moved aside, the old cache arrives whole, so `--days` would fetch nothing."""
+        home = tmp_path / "home"
+        home.mkdir()
+        module_file = fake_env(tmp_path / "env")
+        db.get_db(module_file.resolve().parent.parent.parent / "withings.db").close()
+        layout = config.resolve_layout(module_file, home, {})
+        layout.db_path.parent.mkdir(parents=True)
+        layout.db_path.write_bytes(b"this is not a database")
+        plan = config.plan_migration(module_file, layout, os.getuid() if _POSIX else None)
+        assert [(p.status, p.reason) for p in plan.parts] == [("waiting", config.CANNOT_READ)]
+        monkeypatch.setattr(config, "DB_PATH", layout.db_path)
+        monkeypatch.setattr(config, "pending_migration", lambda: plan)
+        (found,) = _named(doctor.run_checks(), "database")
+        assert found.fix == (
+            f"Quit every MCP client, and move {layout.db_path} out of its folder. Start them "
+            "again, and the next start brings the old cache there whole."
+        )
+
+    def test_the_way_out_of_a_failed_merge_is_not_read_as_tried(self, tmp_path, monkeypatch):
+        """Once the cache in use is moved aside, the same old cache is planned as a move."""
+        home = tmp_path / "home"
+        home.mkdir()
+        module_file = fake_env(tmp_path / "env")
+        old = module_file.resolve().parent.parent.parent / "withings.db"
+        db.get_db(old).close()
+        layout = config.resolve_layout(module_file, home, {})
+        layout.db_path.parent.mkdir(parents=True)
+        (layout.db_path.parent / config.TRIED_NAME).write_bytes(config.attempt_record("merge", old))
+        plan = config.plan_migration(module_file, layout, os.getuid() if _POSIX else None)
+        assert [p.status for p in plan.parts] == ["move"]
+        monkeypatch.setattr(config, "DB_PATH", layout.db_path)
+        monkeypatch.setattr(config, "pending_migration", lambda: plan)
+        (found,) = _named(doctor.check_environment(), "previous install")
+        assert found.severity == doctor.OK
+
+    def test_only_a_cache_still_to_arrive_is_read_as_tried(self, pending, monkeypatch, tmp_path):
+        """No start leaves the sign in a sign-in's folder, so none found there means anything."""
+        old = tmp_path / "an-old-env" / "config" / "withings_tokens.json"
+        folder = tmp_path / "config"
+        folder.mkdir()
+        (folder / config.TRIED_NAME).write_bytes(config.attempt_record("move", old))
+        moves = (("token", old, folder / "withings_tokens.json"),)
+        part = config.Part("sign-in", "move", moves, folder / ".migrated", sources=(old,))
+        monkeypatch.setattr(config, "pending_migration", lambda: config.Plan((part,), None))
+        (found,) = _named(doctor.check_environment(), "previous install")
+        assert found.severity == doctor.OK
+
+    def test_an_old_cache_beside_a_sign_in_of_its_own_names_it_and_both_ways_out(
+        self, pending, monkeypatch, tmp_path
+    ):
+        found, old = self._cache_part(monkeypatch, tmp_path, "refused", config.ANOTHER_SIGN_IN)
+        token = old.parent / "config" / "withings_tokens.json"
         assert found.severity == doctor.WARN
-        assert str(left[0]) in found.detail and str(config.DB_PATH) in found.detail
-        assert "already holds data" in found.detail
-        assert "clears this warning" in found.fix
+        assert str(old) in found.detail and str(token) in found.detail
+        assert "another Withings account" in found.detail
+        assert (
+            f"If that sign-in is for the same Withings account as this one, delete {token}"
+            in found.fix
+        )
+        assert "move the old cache out of that folder" in found.fix
+
+    def test_an_old_cache_sqlite_cannot_read_is_named_with_the_way_out(
+        self, pending, monkeypatch, tmp_path
+    ):
+        found, old = self._cache_part(monkeypatch, tmp_path, "unreadable", config.UNREADABLE)
+        assert found.severity == doctor.WARN
+        assert str(old) in found.detail and "SQLite cannot read it" in found.detail
+        assert found.fix.startswith("Move it out of that folder")
+
+    @pytest.mark.parametrize("lacking", ["a-table", "a-column"])
+    def test_a_cache_in_use_lacking_what_the_old_one_has_is_named_with_the_way_out(
+        self, tmp_path, monkeypatch, lacking
+    ):
+        """One way out for both, since moving the cache in use aside brings the old one whole.
+
+        Planned for real, so the schema check on the same cache is read beside it.
+        """
+        home = tmp_path / "home"
+        home.mkdir()
+        module_file = fake_env(tmp_path / "env")
+        old = module_file.resolve().parent.parent.parent / "withings.db"
+        conn = db.get_db(old)
+        conn.execute("INSERT INTO workouts (date, startdate, enddate) VALUES ('d', 's', 'e')")
+        conn.commit()
+        conn.close()
+        layout = config.resolve_layout(module_file, home, {})
+        layout.db_path.parent.mkdir(parents=True)
+        conn = sqlite3.connect(layout.db_path)
+        if lacking == "a-column":
+            schema = db.SCHEMA.replace("    steps INTEGER,\n", "")
+            assert schema != db.SCHEMA, "the steps column is no longer where this test removes it"
+            conn.executescript(schema)
+        else:
+            conn.executescript(db.SCHEMA)
+            conn.execute("DROP TABLE workouts")
+        conn.execute("INSERT INTO activities (date) VALUES ('2026-11-01')")
+        conn.commit()
+        conn.close()
+        plan = config.plan_migration(module_file, layout, os.getuid() if _POSIX else None)
+        assert [(p.status, p.reason) for p in plan.parts] == [("waiting", config.CANNOT_MERGE)]
+        monkeypatch.setattr(config, "DB_PATH", layout.db_path)
+        monkeypatch.setattr(config, "pending_migration", lambda: plan)
+
+        findings = doctor.run_checks()
+
+        (found,) = _named(findings, "previous install")
+        assert (found.severity, found.detail, found.fix) == (
+            doctor.WARN,
+            f"A previous install's cache at {old} is not merged into {layout.db_path}. "
+            "The cache in use lacks a table or a column the old cache has. "
+            "A merge would leave out what the old cache holds there. Neither cache is changed.",
+            f"Quit every MCP client, and move {layout.db_path} out of its folder. Start them "
+            "again, and the next start brings the old cache there whole. Whatever the cache "
+            "you moved holds stays in that file. That clears this warning.",
+        )
+        for sentence in f"{found.detail} {found.fix}".split(". "):
+            assert len(sentence.split()) <= 20, sentence
+        # The schema check on the same cache sends the user to that finding.
+        (schema,) = _named(findings, "schema")
+        assert schema.fix.startswith("The previous install finding above")
+
+    def test_an_old_cache_in_wal_mode_is_named_with_the_way_out(
+        self, pending, monkeypatch, tmp_path
+    ):
+        found, old = self._cache_part(monkeypatch, tmp_path, "refused", config.IN_WAL_MODE)
+        assert found.severity == doctor.WARN
+        assert str(old) in found.detail and "WAL mode" in found.detail
+        assert "`PRAGMA journal_mode=DELETE;`" in found.fix
+        assert "ends in `-wal`" in found.fix
 
     @pytest.mark.parametrize(
-        "there", [pytest.param("a-pipe", marks=skip_non_posix), "a-cache-in-wal-mode"]
+        "status, reason",
+        [
+            ("merge", None),
+            ("unreadable", config.UNREADABLE),
+            ("waiting", config.CANNOT_READ),
+            ("waiting", config.CANNOT_MERGE),
+            ("refused", config.ANOTHER_SIGN_IN),
+            ("refused", config.IN_WAL_MODE),
+            ("refused", "a file there is a symlink"),
+        ],
     )
-    def test_a_cache_path_that_cannot_be_filled_is_not_said_to_hold_data(
+    def test_nothing_tells_the_user_to_delete_the_cache_in_use(
+        self, pending, monkeypatch, tmp_path, status, reason
+    ):
+        old = tmp_path / "an-old-env" / "withings.db"
+        (tmp_path / "data").mkdir()
+        (tmp_path / "data" / config.TRIED_NAME).write_bytes(config.attempt_record(status, old))
+        found, _ = self._cache_part(monkeypatch, tmp_path, status, reason)
+        if status == "merge":
+            assert found.severity == doctor.FAIL, "the sign was not read, so this is not the FAIL"
+        fix = found.fix or ""
+        assert str(config.DB_PATH) not in (fix.split("delete", 1)[1] if "delete" in fix else "")
+        assert "either one" not in _advice([found]).lower()
+
+    def test_no_advice_in_doctor_tells_the_user_to_delete_a_cache(self):
+        """Every string doctor can print, read from its source, so no finding is missed.
+
+        Deleting a cache deletes the history only it holds. What is left names a
+        sign-in file, or the WAL journal mode, or says not to delete.
+        """
+        import ast
+
+        tree = ast.parse(Path(doctor.__file__).read_text())
+        docstrings = {
+            id(node.body[0].value)
+            for node in ast.walk(tree)
+            if isinstance(node, (ast.Module, ast.FunctionDef, ast.ClassDef))
+            and node.body
+            and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant)
+        }
+        said = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in docstrings
+            and "delet" in node.value.lower()
+        ]
+        allowed = (
+            "If that sign-in is for the same Withings account as this one, delete ",
+            "Otherwise delete them and run `withings-mcp auth`.",
+            "`PRAGMA journal_mode=DELETE;`.",
+            "Fix ownership/permissions. Do not delete it.",
+        )
+        assert len(said) == len(allowed), said
+        for text in said:
+            for phrase in allowed:
+                text = text.replace(phrase, "")
+            assert "delet" not in text.lower(), text
+
+    @pytest.mark.parametrize("damage", ["not-a-database", "fails-its-integrity-check"])
+    def test_a_damaged_cache_in_use_is_set_aside_not_deleted(self, setup, monkeypatch, damage):
+        _, db_path = setup
+        monkeypatch.setattr(config, "pending_migration", lambda: None)
+        if damage == "not-a-database":
+            db_path.write_bytes(b"this is not a database")
+        else:
+            db.get_db(db_path).close()
+            real_open = doctor._open_db_readonly
+
+            class Damaged:
+                def __init__(self, conn):
+                    self._conn = conn
+
+                def execute(self, sql, *args):
+                    if "integrity_check" in sql:
+                        return self._conn.execute("SELECT 'row 1 missing from index'")
+                    return self._conn.execute(sql, *args)
+
+            @contextlib.contextmanager
+            def damaged(path):
+                with real_open(path) as conn:
+                    yield Damaged(conn)
+
+            monkeypatch.setattr(doctor, "_open_db_readonly", damaged)
+        (found,) = _named(doctor.check_database(), "database")
+        assert found.severity == doctor.FAIL
+        # The sync comes before the clients start: their first read syncs 30 days,
+        # and `--days` reaches back only on a type's first sync.
+        assert found.fix == _SET_ASIDE.format(db_path)
+
+    @pytest.mark.parametrize(
+        "there", [pytest.param("a-pipe", marks=skip_non_posix), "a-file-sqlite-cannot-read"]
+    )
+    def test_a_cache_path_that_cannot_be_read_is_not_said_to_hold_data(
         self, tmp_path, monkeypatch, there
     ):
         home = tmp_path / "home"
@@ -1072,13 +1421,11 @@ class TestAPendingMove:
         old = module_file.resolve().parent.parent.parent / "withings.db"
         db.get_db(old).close()
         layout = config.resolve_layout(module_file, home, {})
+        layout.db_path.parent.mkdir(parents=True)
         if there == "a-pipe":
-            layout.db_path.parent.mkdir(parents=True)
             os.mkfifo(layout.db_path)
         else:
-            conn = db.get_db(layout.db_path)
-            assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
-            conn.close()
+            layout.db_path.write_bytes(b"this is not a database")
         monkeypatch.setattr(config, "DB_PATH", layout.db_path)
         monkeypatch.setattr(
             config, "pending_migration", lambda: config.plan_migration(module_file, layout, None)
@@ -1100,12 +1447,11 @@ class TestAPendingMove:
         (finding,) = found
         assert finding.severity == doctor.WARN
         assert str(old) in finding.detail and str(layout.db_path) in finding.detail
-        assert "could not be read as an empty cache" in finding.detail
+        assert "could not be read as a cache" in finding.detail
         for cause in (
             "it is not a regular file",
             "this user cannot look at it",
             "SQLite cannot read it",
-            "it is in WAL mode",
             "a sync held it locked",
         ):
             assert cause in finding.detail
@@ -1242,7 +1588,7 @@ class TestOpenFailureIsNotCalledCorruption:
 
     Reached when a sync holds the write lock, or the file is unreadable in a
     way the earlier permission check cannot see. Neither belongs in the
-    corruption branch, whose remedy is to delete the cache.
+    corruption branch, whose remedy is to set the cache aside.
     """
 
     def test_a_database_that_will_not_open_keeps_its_contents_unaccused(self, setup, monkeypatch):

@@ -63,7 +63,7 @@ def test_a_path_into_the_checkout_is_reported():
 
 # --- The tripwire ---------------------------------------------------------
 
-_PATHLESS = {"copyfileobj", "fchmod", "fsync"}
+_PATHLESS = {"copyfileobj", "fchmod", "fsync", "write"}
 
 
 def _outside_call(name, inside, outside):

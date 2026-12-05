@@ -131,6 +131,16 @@ def make_private_dir(path):
 
 
 MARKER_NAME = ".migrated"
+# Left in the cache's folder by a start that tried to bring the old cache
+# across and did not finish. `doctor` reads it; no earlier release writes it.
+TRIED_NAME = ".move.tried"
+
+
+def attempt_record(status, source):
+    """What `TRIED_NAME` holds once a start has tried `status` on the old cache at `source`."""
+    return f"{status}\n".encode() + os.fsencode(source)
+
+
 # Where each file sat under the old location, in the order a move places them.
 _OLD_FILES = {
     "db": Path(_DB_NAME),
@@ -144,10 +154,11 @@ class Part(NamedTuple):
 
     name: str
     # "move": place `moves`, then write the marker. "done": nothing to move,
-    # write the marker. "refused": leave the files found, for `reason`.
-    # "waiting": the destination already holds a cache with data, or, when
-    # `reason` is CANNOT_FILL, something not read as an empty cache, so the old one
-    # stays where it is and no marker is written.
+    # write the marker. "merge": add the old cache's rows to the one at its
+    # destination, then write the marker. Left where they are for `reason`,
+    # with no marker: "refused", files that must not be moved or merged;
+    # "unreadable", an old cache SQLite cannot read; "waiting", a destination
+    # that cannot be read as a cache, or lacks a table or a column the old one has.
     status: str
     # (kind, source, destination) in the order they are placed; kind is
     # "db", "client" or "token".
@@ -157,7 +168,7 @@ class Part(NamedTuple):
     # The identity of the database found holding nothing at the cache's
     # destination, which is filled in place; None if there was none.
     replaces: tuple | None = None
-    # The old files a refused or waiting part leaves where they are.
+    # The old files a part found, or leaves where they are.
     sources: tuple = ()
 
 
@@ -185,14 +196,15 @@ def _uv_cache(module_file):
 def _found(root, wanted):
     """The old files under `root`, for a {name: destination} map.
 
-    The link a move leaves behind, pointing at its destination, is not a file
-    to move: otherwise deleting the destination later would make every start
-    refuse it as a symlink.
+    A path that names its destination is not a file to move. Such a path is
+    the link a move leaves behind, which every start would otherwise refuse as
+    a symlink once the destination is deleted. It is also a file reached
+    through a folder linked to the other, which SQLite cannot merge into itself.
     """
     found = {}
     for name, destination in wanted.items():
         path = root / _OLD_FILES[name]
-        moved = os.path.islink(path) and os.path.realpath(path) == os.path.realpath(destination)
+        moved = os.path.realpath(path) == os.path.realpath(destination)
         if os.path.lexists(path) and not moved:
             found[name] = path
     return found
@@ -276,7 +288,11 @@ def holds_no_rows(conn):
     return True
 
 
-CANNOT_FILL = "the file there could not be read as an empty cache"
+CANNOT_READ = "the database at the new location could not be read"
+CANNOT_MERGE = "the database at the new location lacks a table or a column the old one has"
+UNREADABLE = "SQLite could not read it or found it damaged"
+IN_WAL_MODE = "it is in WAL mode"
+ANOTHER_SIGN_IN = "its environment holds a sign-in of its own, which may be another account"
 
 
 def identity(info):
@@ -296,25 +312,103 @@ def _in_wal_mode(path):
         os.close(fd)
 
 
-def _fillable(path):
-    """The identity of the database at `path` if it holds no data, else None and why not.
+def _destination(path):
+    """How a previous install's cache joins the database at `path`.
 
-    Read-only. The reason is None when it holds data, and CANNOT_FILL when it
-    is not a regular file, as SQLite waits on a pipe for a writer, is in WAL
-    mode, where a fill abandoned part-way can leave a log that SQLite replays
-    over the next database placed there, or cannot be looked at or read,
-    which includes one a sync holds locked past SQLite's wait. A link is
-    followed, as SQLite follows it.
+    ("fill", its identity) when it holds no data, ("merge", None) when it holds
+    data or is in WAL mode, where a fill abandoned part-way can leave a log
+    that SQLite replays over the next database placed there, and
+    ("unreadable", None) when it is not a regular file, as SQLite waits on a
+    pipe for a writer, or cannot be looked at or read, which includes one a
+    sync holds locked past SQLite's wait, or would be merged into and fails
+    SQLite's quick check: merged into, it stays damaged and the old cache, the
+    one sound copy, is removed. Read-only, and in WAL mode with `immutable=1`,
+    so nothing is made beside it. A link is followed, as SQLite follows it.
     """
     try:
         info = os.stat(path)
-        if not stat.S_ISREG(info.st_mode) or _in_wal_mode(path):
-            return None, CANNOT_FILL
-        uri = f"file:{quote(os.fsencode(path))}?mode=ro"
+        if not stat.S_ISREG(info.st_mode):
+            return "unreadable", None
+        wal = _in_wal_mode(path)
+        uri = f"file:{quote(os.fsencode(path))}?mode=ro{'&immutable=1' if wal else ''}"
         with closing(sqlite3.connect(uri, uri=True)) as conn:
-            return (identity(info), None) if holds_no_rows(conn) else (None, None)
+            if holds_no_rows(conn) and not wal:
+                return "fill", identity(info)
+            if conn.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                return "unreadable", None
     except (OSError, sqlite3.Error):
-        return None, CANNOT_FILL
+        return "unreadable", None
+    return "merge", None
+
+
+def _unusable(path):
+    """Why a previous install's database at `path` cannot be brought across, or None.
+
+    UNREADABLE when SQLite cannot read it or its quick check fails, and
+    IN_WAL_MODE in WAL mode, whose writes reach the log first, which a look at
+    the file before the old one is retired would not see. Read-only, making
+    nothing beside it. One left mid-transaction is not checked here: read
+    without its journal it looks damaged, and the move or merge rolls the
+    journal back and checks it then.
+    """
+    uri = f"file:{quote(os.fsencode(path))}?mode=ro&immutable=1"
+    try:
+        if _in_wal_mode(path):
+            return IN_WAL_MODE
+        journal = Path(f"{path}-journal")
+        if os.path.isfile(journal) and os.path.getsize(journal) > 0:
+            return None
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            sound = conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    except (OSError, sqlite3.Error):
+        return UNREADABLE
+    return None if sound else UNREADABLE
+
+
+def columns_lacking(conn, have, has):
+    """Whether the database attached as `have` lacks a table or a column `has` holds.
+
+    `id` and `sync_log` are left out, as a merge leaves them out.
+    """
+    tables = conn.execute(
+        f"SELECT name FROM {has}.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+        "AND name != 'sync_log'"
+    ).fetchall()
+    for (table,) in tables:
+        theirs = conn.execute(f"SELECT name FROM pragma_table_info(?, '{has}')", (table,))
+        ours = conn.execute(f"SELECT name FROM pragma_table_info(?, '{have}')", (table,))
+        if {row[0] for row in theirs} - {row[0] for row in ours} - {"id"}:
+            return True
+    return False
+
+
+def _lacks(destination, source):
+    """Whether the database at `destination` lacks a table or a column the old one has.
+
+    Merged into it, whatever the old one holds there would be removed with it.
+    Both are read with `immutable=1`, so nothing is made beside either. A pair
+    that cannot be read counts as lacking nothing here: the merge checks again.
+    """
+    uri = f"file:{quote(os.fsencode(destination))}?mode=ro&immutable=1"
+    try:
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            old = f"file:{quote(os.fsencode(source))}?mode=ro&immutable=1"
+            conn.execute("ATTACH ? AS old", (old,))
+            return columns_lacking(conn, "main", "old")
+    except sqlite3.Error:
+        return False
+
+
+def _another_sign_in(db_source, token_destination):
+    """Whether the old cache's environment holds a token file other than the one in use.
+
+    The token in use is not one, whether reached through the link a move left
+    or, with a config folder that fell back, at that very path. Neither is a
+    token file that is gone, as a move leaves it on Windows. Any other may
+    belong to another Withings account.
+    """
+    token = db_source.parent / _OLD_FILES["token"]
+    return os.path.lexists(token) and os.path.realpath(token) != os.path.realpath(token_destination)
 
 
 def plan_migration(module_file, layout, uid):
@@ -348,6 +442,7 @@ def plan_migration(module_file, layout, uid):
     wanted = {n: destinations[n] for _, names, _ in open_parts for n in names}
     source = _found(root, wanted) or _newest(_siblings(module_file, wanted)) or {}
     parts = []
+    guarded = None
     for name, names, marker in open_parts:
         found = {n: source[n] for n in names if n in source}
         # One look per path: a file appearing between two would make a cache
@@ -359,22 +454,37 @@ def plan_migration(module_file, layout, uid):
             continue
         if not found:
             continue
-        replaces, reason = _fillable(destinations["db"]) if arrived else (None, None)
-        if arrived and replaces is None:
+        # Only the cache can get here with its destination present.
+        kind, replaces = _destination(destinations["db"]) if arrived else ("place", None)
+        if kind == "unreadable":
             left = tuple(found.values())
-            parts.append(Part(name, "waiting", (), marker, reason, sources=left))
+            parts.append(Part(name, "waiting", (), marker, CANNOT_READ, sources=left))
             continue
         moves = tuple(
             (n, found[n], destinations[n])
             for n in names
-            if n in found and (replaces or not present[n])
+            if n in found and (kind != "place" or not present[n])
         )
-        reason = _refusal([path for _, path, _ in moves], uid)
-        if reason:
-            left = tuple(path for _, path, _ in moves)
+        left = tuple(path for _, path, _ in moves)
+        reason = _refusal(left, uid) or (_unusable(found["db"]) if "db" in found else None)
+        if reason == UNREADABLE:
+            parts.append(Part(name, "unreadable", (), marker, reason, sources=left))
+        elif reason:
             parts.append(Part(name, "refused", (), marker, reason, sources=left))
+        elif kind == "merge" and _lacks(destinations["db"], found["db"]):
+            parts.append(Part(name, "waiting", (), marker, CANNOT_MERGE, sources=left))
+        elif kind == "merge" and _another_sign_in(found["db"], destinations["token"]):
+            guarded = len(parts), Part(name, "merge", moves, marker, sources=left)
+            parts.append(Part(name, "refused", (), marker, ANOTHER_SIGN_IN, sources=left))
+        elif kind == "merge":
+            parts.append(Part(name, "merge", moves, marker, sources=left))
         else:
             parts.append(Part(name, "move" if moves else "done", moves, marker, None, replaces))
+    # A token this plan moves is the sign-in the install goes on to use, and
+    # once moved its old path is the move's link, which the guard lets through.
+    moving = {path for p in parts if p.status == "move" for _, path, _ in p.moves}
+    if guarded and source.get("token") in moving:
+        parts[guarded[0]] = guarded[1]
     return Plan(tuple(parts), uid) if parts else None
 
 

@@ -90,6 +90,7 @@ TOUCHES = {
     "connect": lambda a, k: [_sqlite_target(a[0])],
     "copyfileobj": lambda a, k: [],
     "fsync": lambda a, k: [],
+    "write": lambda a, k: [],
 }
 
 # Calls that change no file, let through unwatched. Any other callable reached
@@ -103,6 +104,7 @@ READS = {
     "fsencode",
     "fstat",
     "getuid",
+    "lseek",
     "lstat",
     "read",
     "readlink",

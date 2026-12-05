@@ -37,11 +37,15 @@ def _old(module_file):
 
 
 def _plant(module_file, names=("db", "client", "token"), mtime=None, label="old"):
+    """Old files carrying `label`; the database is one SQLite can read."""
     root = _old(module_file)
     for name in names:
         path = root / _REL[name]
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(f"{label}-{name}")
+        if name == "db":
+            _database(path, [f"{label}-db"])
+        else:
+            path.write_text(f"{label}-{name}")
         if mtime is not None:
             os.utime(path, (mtime, mtime))
     return root
@@ -74,7 +78,18 @@ def _moves(plan):
 
 def _labels(plan):
     """What each move carries, read from the source file's contents."""
-    return [Path(source).read_text() for _, source, _ in _moves(plan)]
+    return [
+        _rows(source)[0] if kind == "db" else Path(source).read_text()
+        for kind, source, _ in _moves(plan)
+    ]
+
+
+def _rows(path):
+    conn = sqlite3.connect(path)
+    try:
+        return [row[0] for row in conn.execute("SELECT v FROM activities")]
+    finally:
+        conn.close()
 
 
 @pytest.fixture
@@ -262,12 +277,12 @@ def test_a_file_already_at_its_destination_is_left_out(tmp_path, home):
     [
         ([], [], "move", True),
         ([], ["a failed sync"], "move", True),
-        (["a fictional row"], [], "waiting", False),
-        (["a fictional row"], ["a failed sync"], "waiting", False),
+        (["a fictional row"], [], "merge", False),
+        (["a fictional row"], ["a failed sync"], "merge", False),
     ],
     ids=["holds-nothing", "holds-only-sync-attempts", "holds-data", "holds-data-and-attempts"],
 )
-def test_a_cache_at_the_destination_is_replaced_only_when_it_holds_nothing(
+def test_a_cache_at_the_destination_is_filled_when_it_holds_nothing_and_merged_into_otherwise(
     tmp_path, home, destination_rows, attempts, status, replaces
 ):
     """`sync_log` records attempts, such as a sync turned away by the move lock, not data."""
@@ -280,8 +295,7 @@ def test_a_cache_at_the_destination_is_replaced_only_when_it_holds_nothing(
     assert (part.name, part.status, part.reason) == ("cache", status, None)
     planned = config.identity(os.stat(_new(home)["db"])) if replaces else None
     assert part.replaces == planned, "the plan does not name the file it found empty"
-    expected = (("db", root / _REL["db"], _new(home)["db"]),) if replaces else ()
-    assert part.moves == expected
+    assert part.moves == (("db", root / _REL["db"], _new(home)["db"]),)
 
 
 def test_a_cache_at_the_destination_that_sqlite_cannot_read_is_never_replaced(tmp_path, home):
@@ -290,7 +304,7 @@ def test_a_cache_at_the_destination_that_sqlite_cannot_read_is_never_replaced(tm
     destination = _new(home)["db"]
     destination.parent.mkdir(parents=True)
     destination.write_bytes(b"this is not a database")
-    assert _parts(_plan(module_file, home)) == {"cache": ("waiting", config.CANNOT_FILL)}
+    assert _parts(_plan(module_file, home)) == {"cache": ("waiting", config.CANNOT_READ)}
 
 
 @skip_non_posix
@@ -315,20 +329,21 @@ def test_a_pipe_at_the_cache_path_is_never_opened(tmp_path, home, through_a_link
             os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
 
     assert not planner.is_alive(), "the planner hung on a pipe at the cache path"
-    assert _parts(plans[0]) == {"cache": ("waiting", config.CANNOT_FILL)}
+    assert _parts(plans[0]) == {"cache": ("waiting", config.CANNOT_READ)}
 
 
-def test_a_cache_in_wal_mode_waits_and_nothing_is_made_beside_it(tmp_path, home):
+@pytest.mark.parametrize("rows", [[], ["a fictional row"]], ids=["empty", "holding-data"])
+def test_a_cache_in_wal_mode_is_merged_into_and_nothing_is_made_beside_it(tmp_path, home, rows):
     """Filling one could leave a log there that SQLite replays over the next cache."""
     module_file = _env(tmp_path / "env")
     _plant(module_file, ("db",))
     destination = _new(home)["db"]
-    _database(destination, [])
+    _database(destination, rows)
     conn = sqlite3.connect(destination)
     assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
     conn.close()
 
-    assert _parts(_plan(module_file, home)) == {"cache": ("waiting", config.CANNOT_FILL)}
+    assert _parts(_plan(module_file, home)) == {"cache": ("merge", None)}
     assert sorted(p.name for p in destination.parent.iterdir()) == ["withings.db"]
 
 
@@ -345,7 +360,7 @@ def test_a_cache_held_locked_past_the_wait_is_not_said_to_hold_data(tmp_path, ho
     finally:
         holder.execute("ROLLBACK")
         holder.close()
-    assert _parts(plan) == {"cache": ("waiting", config.CANNOT_FILL)}
+    assert _parts(plan) == {"cache": ("waiting", config.CANNOT_READ)}
 
 
 def test_a_cache_that_cannot_be_examined_waits_and_the_rest_is_still_planned(
@@ -367,7 +382,7 @@ def test_a_cache_that_cannot_be_examined_waits_and_the_rest_is_still_planned(
         plan = _plan(module_file, home)
 
     assert cannot_look.seen, "the cache was never examined, so this proves nothing"
-    assert _parts(plan) == {"cache": ("waiting", config.CANNOT_FILL), "sign-in": ("move", None)}
+    assert _parts(plan) == {"cache": ("waiting", config.CANNOT_READ), "sign-in": ("move", None)}
 
 
 def test_a_cache_at_the_destination_with_nothing_to_move_earns_the_marker(tmp_path, home):
@@ -683,8 +698,132 @@ def test_a_part_left_where_it_is_names_its_old_files(tmp_path, home):
 
     assert parts["sign-in"].status == "refused"
     assert parts["sign-in"].sources == (root / _REL["client"], root / _REL["token"])
-    assert parts["cache"].status == "waiting"
+    assert (parts["cache"].status, parts["cache"].reason) == ("refused", config.ANOTHER_SIGN_IN)
     assert parts["cache"].sources == (root / _REL["db"],)
+
+
+# --- An old cache merged into one at the destination -------------------------
+
+
+@skip_non_posix
+def test_a_source_that_could_be_planted_is_refused_before_any_merge(tmp_path, home):
+    module_file = _env(tmp_path / "env")
+    root = _plant(module_file, ("db",))
+    os.chmod(root / _REL["db"], 0o666)
+    _database(_new(home)["db"], ["a fictional row"])
+    assert _parts(_plan(module_file, home)) == {
+        "cache": ("refused", "a file there can be written by any user")
+    }
+
+
+@pytest.mark.parametrize("destination", ["absent", "holding-data"])
+def test_an_old_cache_sqlite_cannot_read_is_left_alone_and_the_sign_in_still_moves(
+    tmp_path, home, destination
+):
+    module_file = _env(tmp_path / "env")
+    root = _plant(module_file)
+    (root / _REL["db"]).write_bytes(b"this is not a database")
+    if destination == "holding-data":
+        _database(_new(home)["db"], ["a fictional row"])
+
+    plan = _plan(module_file, home)
+
+    assert _parts(plan) == {"cache": ("unreadable", config.UNREADABLE), "sign-in": ("move", None)}
+    (cache,) = [p for p in plan.parts if p.name == "cache"]
+    assert (cache.moves, cache.sources) == ((), (root / _REL["db"],))
+
+
+def _merge_beside(tmp_path, home, token):
+    """A plan for an old cache beside a new one holding data, its environment's token as given."""
+    module_file = _env(tmp_path / "env")
+    root = _plant(module_file, ("db",))
+    _database(_new(home)["db"], ["a fictional row"])
+    live = _new(home)["token"]
+    live.parent.mkdir(parents=True)
+    live.write_text("current")
+    old_token = root / _REL["token"]
+    old_token.parent.mkdir(parents=True, exist_ok=True)
+    if token == "its-own":
+        old_token.write_text("another")
+    elif token == "the-move-s-link":
+        old_token.symlink_to(live)
+    elif token == "a-link-elsewhere":
+        (tmp_path / "elsewhere").write_text("another")
+        old_token.symlink_to(tmp_path / "elsewhere")
+    return _plan(module_file, home), root
+
+
+@pytest.mark.parametrize(
+    "token, status",
+    [
+        ("absent", ("merge", None)),
+        pytest.param("the-move-s-link", ("merge", None), marks=skip_non_posix),
+        ("its-own", ("refused", config.ANOTHER_SIGN_IN)),
+        pytest.param("a-link-elsewhere", ("refused", config.ANOTHER_SIGN_IN), marks=skip_non_posix),
+    ],
+)
+def test_an_old_cache_is_merged_only_where_its_environment_has_no_sign_in_of_its_own(
+    tmp_path, home, token, status
+):
+    """A token file of its own there may be another Withings account's."""
+    plan, root = _merge_beside(tmp_path, home, token)
+    assert _parts(plan) == {"cache": status, "sign-in": ("done", None)}
+    (cache,) = [p for p in plan.parts if p.name == "cache"]
+    assert cache.sources == (root / _REL["db"],)
+    assert cache.replaces is None
+
+
+def test_with_the_config_folder_fallen_back_the_token_in_use_is_not_another_sign_in(tmp_path, home):
+    """The token in use then sits in the old environment itself."""
+    module_file = _env(tmp_path / "env")
+    root = _plant(module_file, ("db", "client", "token"))
+    _database(_new(home)["db"], ["a fictional row"])
+    layout = config.Layout(True, root / "config", _new(home)["db"], True, True, True, False)
+
+    plan = config.plan_migration(module_file, layout, _UID)
+
+    assert _parts(plan) == {"cache": ("merge", None)}
+
+
+@skip_non_posix
+@pytest.mark.parametrize(
+    "newest, status",
+    [("moved-from", ("merge", None)), ("another-sign-in", ("refused", config.ANOTHER_SIGN_IN))],
+)
+def test_under_uvx_the_newest_cache_is_the_only_one_considered_for_a_merge(
+    tmp_path, home, newest, status
+):
+    """With the sign-in moved, the sibling holding the newest cache is the source.
+
+    Most often that is the environment the sign-in was moved from, whose token
+    is now the move's link. A sibling holding a newer cache beside a token of its
+    own is refused, and the other is not looked at.
+    """
+    cache = _cache(tmp_path)
+    module_file = _env(cache / "archive-v0" / "running")
+    new = _new(home)
+    _database(new["db"], ["a fictional row"])
+    new["token"].parent.mkdir(parents=True)
+    new["token"].write_text("current")
+    new["config_marker"].write_text("")
+    times = {"moved-from": 1_000, "another-sign-in": 2_000}
+    if newest == "moved-from":
+        times = {"moved-from": 2_000, "another-sign-in": 1_000}
+    roots = {}
+    for label in times:
+        roots[label] = _plant(_env(cache / "archive-v0" / label), ("db",), times[label], label)
+        token = roots[label] / _REL["token"]
+        token.parent.mkdir()
+        if label == "moved-from":
+            token.symlink_to(new["token"])
+        else:
+            token.write_text("another")
+
+    plan = _plan(module_file, home)
+
+    assert _parts(plan) == {"cache": status}
+    (part,) = plan.parts
+    assert part.sources == (roots[newest] / _REL["db"],)
 
 
 class _ForeignFolder:

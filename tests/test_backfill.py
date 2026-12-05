@@ -129,6 +129,17 @@ def test_a_mark_written_during_a_sync_survives_it_and_the_next_sync_reaches_it(c
     assert "backfill" not in [status for status, _ in _statuses(cache)]
 
 
+def test_of_two_marks_the_earlier_is_the_start(cache):
+    conn = sqlite3.connect(cache)
+    _log(conn, "2026-10-01T10:00:00+00:00", "backfill")
+    _log(conn, "2026-08-01T10:00:00+00:00", "backfill")
+    conn.close()
+    starts = []
+    with _sync(starts):
+        sync_tools.run_sync(["activity"])
+    assert starts == ["2026-08-01"]
+
+
 def test_a_mark_only_clears_its_own_type(cache):
     conn = sqlite3.connect(cache)
     _log(conn, _MARK, "backfill", data_type="body")

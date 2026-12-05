@@ -160,6 +160,13 @@ def _logged(caplog):
     return [r.getMessage() for r in caplog.records]
 
 
+def _raises(error):
+    def raising(*args, **kwargs):
+        raise error
+
+    return raising
+
+
 def _temporary_names(folder):
     """The hidden names a move gives its copies before placing them."""
     return [p.name for p in Path(folder).iterdir() if p.name.startswith(".withings")]
@@ -178,6 +185,10 @@ _MOVED_BOTH = (
 )
 _MOVED_CACHE = "moved the cache from the previous install's location to ~/.local/share/withings-mcp"
 _MOVED_SIGN_IN = "moved the sign-in from the previous install's location to ~/.config/withings-mcp"
+_PLACED_NOTHING = (
+    "did not move the {part} from the previous install's location, because something else put "
+    "files at its new location meanwhile; the next start looks again"
+)
 
 
 @pytest.fixture
@@ -503,27 +514,34 @@ def test_a_second_start_changes_nothing_and_a_deleted_file_is_not_brought_back(e
 # --- Each part on its own ---------------------------------------------------
 
 
-def test_a_database_sqlite_cannot_read_still_lets_the_sign_in_move(env, home, capture):
+def test_a_database_sqlite_cannot_read_is_left_alone_at_every_start_and_the_sign_in_moves(
+    env, home, capture
+):
     old = _plant(env, ("client", "token"))
     old["db"].write_bytes(b"this is not a database")
+    left = (
+        "left the cache in the previous install's location, because SQLite could not read it "
+        "or found it damaged"
+    )
     _start(env, home)
 
-    assert _logged(capture) == [
-        _failure("cache", "copying the database", "DatabaseError"),
-        _MOVED_SIGN_IN,
-    ]
+    assert _logged(capture) == [left, _MOVED_SIGN_IN]
     assert old["db"].read_bytes() == b"this is not a database"
-    assert not _new_files(home)["db"].exists()
-    assert _temporary_names(_new_files(home)["db"].parent) == []
+    assert not _new_files(home)["db"].parent.exists()
     assert _complete(_new_files(home), _PARTS["sign-in"])
-    assert not (_new_files(home)["db"].parent / ".migrated").exists()
 
-
-def test_a_cache_that_failed_once_still_arrives_after_the_new_one_was_created(env, home, tripwire):
-    old = _plant(env)
-    tripwire.errors["connect"] = OSError(errno.EIO, "transient")
+    capture.clear()
     _start(env, home)
-    del tripwire.errors["connect"]
+    assert _logged(capture) == [left]
+
+
+def test_a_cache_that_failed_once_still_arrives_after_the_new_one_was_created(
+    env, home, monkeypatch
+):
+    old = _plant(env)
+    with monkeypatch.context() as patched:
+        patched.setattr(migrate, "_backup", _raises(OSError(errno.EIO, "transient")))
+        _start(env, home)
     assert _complete(_new_files(home), _PARTS["sign-in"])
 
     db.get_db(_new_files(home)["db"]).close()
@@ -589,7 +607,10 @@ def test_a_write_to_the_empty_cache_during_its_check_is_kept_and_the_part_waits(
     assert conn.execute("SELECT count(*) FROM activities").fetchone()[0] == 1
     conn.close()
     assert _read("db", old["db"]) == [_ROW]
-    assert [p.status for p in _plan(env, home).parts] == ["waiting"]
+    # Nor is it merged into: the cache lacks the old database's table.
+    assert [(p.status, p.reason) for p in _plan(env, home).parts] == [
+        ("waiting", config.CANNOT_MERGE)
+    ]
 
 
 @pytest.mark.parametrize("destination", ["absent", "empty"])
@@ -769,7 +790,7 @@ def test_a_locked_database_is_left_for_the_next_start_without_hanging(
     timeouts = []
 
     def record(index, name, args, kwargs):
-        if name == "connect" and str(args[0]).startswith("file:"):
+        if name == "connect" and "mode=rw" in str(args[0]):
             timeouts.append(kwargs.get("timeout"))
 
     tripwire.after = record
@@ -794,28 +815,49 @@ def test_a_locked_database_is_left_for_the_next_start_without_hanging(
     assert not _new_files(home)["db"].exists()
 
 
+_ANOTHER_WRITER = """
+import sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], timeout=0, isolation_level=None)
+try:
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute("INSERT INTO t VALUES ('a row another process wrote')")
+    conn.execute("COMMIT")
+    print("committed")
+except sqlite3.OperationalError as e:
+    if conn.in_transaction:
+        conn.execute("ROLLBACK")
+    print(e)
+finally:
+    conn.close()
+"""
+
+
+@skip_non_posix
 def test_the_database_read_lock_is_held_from_before_the_copy_starts(env, home, tripwire):
-    """Taken late, the lock lets a writer in between, and `backup()` then waits on it."""
+    """Taken late, the lock lets a writer in between, and `backup()` then waits on it.
+
+    The writer is another process: SQLite holds off this process's own
+    connections by its own bookkeeping, even once the file's locks are gone.
+    """
     old = _plant(env, ("db",))
-    refused = []
+    answers = []
 
     def try_a_writer(index, name, args, kwargs):
         if name == "connect" and not str(args[0]).startswith("file:"):
-            writer = sqlite3.connect(old["db"], timeout=0, isolation_level=None)
-            try:
-                writer.execute("BEGIN EXCLUSIVE")
-                writer.execute("ROLLBACK")
-                refused.append(False)
-            except sqlite3.OperationalError:
-                refused.append(True)
-            finally:
-                writer.close()
+            done = subprocess.run(
+                [sys.executable, "-I", "-c", _ANOTHER_WRITER, str(old["db"])],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                stdin=subprocess.DEVNULL,
+            )
+            answers.append(done.stdout.strip() or done.stderr)
 
     tripwire.after = try_a_writer
     _start(env, home)
     tripwire.after = None
 
-    assert refused == [True]
+    assert answers == ["database is locked"]
     assert _read("db", _new_files(home)["db"]) == [_ROW]
 
 
@@ -827,8 +869,11 @@ def test_a_part_with_nothing_to_move_is_marked_on_start(env, home):
     assert (new["token"].parent / ".migrated").exists()
 
 
-def test_a_part_that_placed_nothing_leaves_no_marker(env, home):
-    """Something other than this start put the files there since it planned."""
+def test_a_part_that_placed_nothing_leaves_no_marker_and_says_so(env, home, capture):
+    """Something other than this start put the files there since it planned.
+
+    `doctor` sends the user to the server's log for why, so the log says it.
+    """
     _plant(env, ("client", "token"))
     plan = _plan(env, home)
     new = _new_files(home)
@@ -838,11 +883,31 @@ def test_a_part_that_placed_nothing_leaves_no_marker(env, home):
 
     migrate.apply(plan)
 
+    assert _logged(capture) == [_PLACED_NOTHING.format(part="sign-in")]
     assert not (new["token"].parent / ".migrated").exists()
     for name in ("client", "token"):
         new[name].unlink()
     _start(env, home)
     assert _complete(new, _PARTS["sign-in"])
+
+
+def test_a_cache_created_during_its_copy_is_kept_and_the_log_says_why(env, home, capture, tripwire):
+    """As a sync started meanwhile creates it; the next start merges into it."""
+    old = _plant(env, ("db",))
+    new = _new_files(home)["db"]
+
+    def arrive(index, name, args, kwargs):
+        if name == "mkstemp" and kwargs["prefix"].startswith(f".{new.name}."):
+            tripwire.after = None
+            db.get_db(new).close()
+
+    tripwire.after = arrive
+    _start(env, home)
+    tripwire.after = None
+
+    assert _logged(capture) == [_PLACED_NOTHING.format(part="cache")]
+    assert _read("db", old["db"]) == [_ROW]
+    assert not (new.parent / ".migrated").exists()
 
 
 @skip_non_posix
@@ -1162,7 +1227,7 @@ def test_an_empty_cache_switched_to_wal_mode_is_not_filled(env, home, capture):
     migrate.apply(plan)
 
     assert _logged(capture) == [_failure("cache", "copying the database", "MoveAbandoned")]
-    assert sorted(p.name for p in new.parent.iterdir()) == ["withings.db"]
+    assert sorted(p.name for p in new.parent.iterdir()) == [config.TRIED_NAME, "withings.db"]
     assert "t" not in _tables(new)
     assert stat.S_IMODE(os.stat(new).st_mode) == mode
     assert _read("db", old["db"]) == [_ROW]

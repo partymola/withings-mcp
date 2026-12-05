@@ -46,7 +46,16 @@ _WHERE = {"sign-in": "~/.config/withings-mcp", "cache": "~/.local/share/withings
 _WHAT = {"db": "database", "client": "client file", "token": "token file"}
 LOCK_NAME = ".move.lock"
 # The parts that write into their destination folder, and so need its lock.
-_WRITES = ("move", "done")
+_WRITES = ("move", "done", "merge")
+# The parts left where they are, for a reason logged at every start.
+_LEFT = ("refused", "unreadable", "waiting")
+# The type each cache table is synced as, for its backfill mark.
+DATA_TYPES = {
+    "body_measurements": "body",
+    "sleep_summaries": "sleep",
+    "activities": "activity",
+    "workouts": "workouts",
+}
 # How long to wait for a lock another process holds on a database.
 _BUSY_SECONDS = 5
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -208,7 +217,7 @@ def apply(plan):
     """Carry out a plan from `config.plan_migration`. Never raises an `Exception`."""
     moved = []
     for part in plan.parts:
-        if part.status == "refused":
+        if part.status in _LEFT:
             logger.warning(
                 "left the %s in the previous install's location, because %s",
                 part.name,
@@ -216,14 +225,49 @@ def apply(plan):
             )
         elif part.status == "done":
             _mark(part)
-        elif part.status == "move" and _move(part, plan.uid):
-            moved.append(part.name)
+            _forget_attempt(part)
+        elif part.status in ("move", "merge"):
+            _note_attempt(part)
+            if part.status == "merge" and _merge(part, plan.uid):
+                _forget_attempt(part)
+                logger.info(
+                    "merged the previous install's cache into the one in %s", _WHERE[part.name]
+                )
+            elif part.status == "move" and _move(part, plan.uid):
+                _forget_attempt(part)
+                moved.append(part.name)
     if moved:
         logger.info(
             "moved the %s from the previous install's location to %s",
             " and the ".join(moved),
             " and ".join(_WHERE[name] for name in moved),
         )
+
+
+def _note_attempt(part):
+    """Leave the sign `doctor` reads that a start tried to bring the old cache across.
+
+    It records what was tried on which old cache, so a later plan for another
+    source, or the move a way out leads to, is not read as tried. The lock
+    file cannot be that sign: 0.12.0 left one at every start that planned.
+    Opened without following a link or blocking, as opening a pipe for
+    writing waits for a reader.
+    """
+    if part.name != "cache":
+        return
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | _NOFOLLOW | _NONBLOCK | _BINARY
+    with contextlib.suppress(OSError):
+        fd = os.open(part.marker.parent / config.TRIED_NAME, flags, 0o600)
+        try:
+            os.write(fd, config.attempt_record(part.status, part.moves[0][1]))
+        finally:
+            os.close(fd)
+
+
+def _forget_attempt(part):
+    if part.name == "cache":
+        with contextlib.suppress(OSError):
+            os.unlink(part.marker.parent / config.TRIED_NAME)
 
 
 def _move(part, uid):
@@ -246,6 +290,7 @@ def _move(part, uid):
 
 def _settle(part, uid, placed):
     step = "creating the folders"
+    held = contextlib.ExitStack()
     try:
         for _, _, destination in part.moves:
             config.make_private_dir(destination.parent)
@@ -259,9 +304,14 @@ def _settle(part, uid, placed):
         _sync_folder(part.marker.parent)
         for kind, source, _, copied, _, _ in placed:
             step = f"checking the {_WHAT[kind]}"
-            if _stamp(os.lstat(source)) != copied:
+            if kind == "db":
+                now = held.enter_context(_writers_held_off(source))()
+            else:
+                now = _stamp(os.lstat(source))
+            if now != copied:
                 raise MoveAbandoned
     except Exception as e:
+        held.close()
         _remove(placed)
         logger.warning(
             "could not move the %s from the previous install's location (%s: %s); "
@@ -271,17 +321,92 @@ def _settle(part, uid, placed):
             type(e).__name__,
         )
         return False
-    for kind, source, destination, _, _, _ in placed:
-        _retire(kind, source, destination)
+    with held:
+        for kind, source, destination, _, _, _ in placed:
+            _retire(kind, source, destination)
     # Placing nothing means something other than this start put files there
     # since it planned; the next start plans from whatever it finds.
     if placed:
         _mark(part)
+    else:
+        _forget_attempt(part)
+        logger.warning(
+            "did not move the %s from the previous install's location, because something "
+            "else put files at its new location meanwhile; the next start looks again",
+            part.name,
+        )
     return bool(placed)
+
+
+@contextlib.contextmanager
+def _writers_held_off(source):
+    """Hold the old database's write lock from its last look to its removal.
+
+    Yields what reads its stamp. No commit can then land between the look and
+    the removal, to be removed with the file. A writer that had the file open
+    is refused once it is gone, as SQLite sees the file was removed. Taken
+    under the busy timeout, so a writer holding it past that leaves the old
+    database for the next start. The stamp is read through a descriptor
+    opened before the lock is taken and closed after it is released.
+    Windows cannot remove a file this process has open, so there no lock is
+    held, and the descriptor is closed before the removal.
+    """
+    if sys.platform == "win32":
+        yield lambda: _stamp_now(source)
+        return
+    with _stamped(source) as fd:
+        uri = f"file:{quote(os.fsencode(source))}?mode=rw"
+        conn = sqlite3.connect(uri, uri=True, timeout=_BUSY_SECONDS, isolation_level=None)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            yield lambda: _db_stamp(fd, source)
+        finally:
+            conn.close()
 
 
 def _stamp(info):
     return info.st_ino, info.st_size, info.st_mtime_ns
+
+
+@contextlib.contextmanager
+def _stamped(path):
+    """A descriptor on the database at `path`, to read its stamp through.
+
+    Opened before any connection to the file and closed only after it: on
+    POSIX, closing any descriptor on a file drops every lock this process
+    holds on it, SQLite's included. Opened without following a link or
+    blocking.
+    """
+    fd = os.open(path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK | _BINARY)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _db_stamp(fd, path):
+    """The stamp of the database open on `fd`, with SQLite's file change counter.
+
+    A commit moves the counter even where it leaves the size and the mtime as
+    they were. None, which matches no stamp, if `path` no longer names the file
+    on `fd`. That is looked at with lstat, never an open, so a link there names
+    the link itself, which is never that file.
+    """
+    info = os.fstat(fd)
+    if config.identity(os.lstat(path)) != config.identity(info):
+        return None
+    os.lseek(fd, 24, os.SEEK_SET)
+    return (*_stamp(info), os.read(fd, 4))
+
+
+def _stamp_now(path):
+    """A database's stamp, read through a descriptor opened for it and closed again.
+
+    Only where this process holds no lock on the file, or on Windows, where
+    closing a descriptor drops no lock held through another.
+    """
+    with _stamped(path) as fd:
+        return _db_stamp(fd, path)
 
 
 def _sync_folder(folder):
@@ -318,9 +443,10 @@ def _remove(placed):
 
 
 def _mark(part):
+    """Write the part's marker, opened without blocking, as a pipe waits for a reader."""
     try:
         config.make_private_dir(part.marker.parent)
-        flags = os.O_WRONLY | os.O_CREAT | _NOFOLLOW
+        flags = os.O_WRONLY | os.O_CREAT | _NOFOLLOW | _NONBLOCK
         os.close(os.open(part.marker, flags, 0o600))
     except Exception as e:
         logger.warning(
@@ -393,18 +519,19 @@ def _copy(kind, source, destination, replaces, uid):
 
 
 def _checked(path, planned, uid):
-    """Open the cache to fill in place, and check it is the file the plan found empty.
+    """Open the cache to fill or merge into, and check it is a regular file this user owns.
 
-    It must also still be a regular file this user owns, as an inode number
-    can be reused. Opened without blocking, since opening a pipe waits for a
-    writer. Returns the open descriptor. `uid` is None where files have no
-    owners.
+    To fill, it must also be the file the plan found empty, `planned`, as an
+    inode number can be reused. Opened without blocking, since opening a pipe
+    waits for a writer. Returns the open descriptor. `uid` is None where
+    files have no owners.
     """
     fd = os.open(path, os.O_RDONLY | _NONBLOCK | _BINARY)
     try:
         info = os.fstat(fd)
         ours = uid is None or info.st_uid == uid
-        if config.identity(info) != planned or not stat.S_ISREG(info.st_mode) or not ours:
+        planned_file = planned is None or config.identity(info) == planned
+        if not planned_file or not stat.S_ISREG(info.st_mode) or not ours:
             raise MoveAbandoned
     except BaseException:
         os.close(fd)
@@ -448,20 +575,24 @@ def _reading(source, inode):
     `mode=rw` so a database that vanished meanwhile is not created afresh. The
     lock is taken first, under a busy timeout, because `backup()` waits without
     limit on a database another process has locked; SQLite rolls back a hot
-    journal as it takes it. SQLite opens the path, not the checked descriptor,
-    so the inode is compared under the lock: that catches a swap that lasts.
+    journal as it takes it, and a quick check that fails gives the copy up.
+    SQLite opens the path, not the checked descriptor, so the inode is
+    compared under the lock: that catches a swap that lasts. The stamp's
+    descriptor outlives the connection, so the lock holds to the copy's end.
     """
-    uri = f"file:{quote(os.fsencode(source))}?mode=rw"
-    reader = sqlite3.connect(uri, uri=True, timeout=_BUSY_SECONDS, isolation_level=None)
-    try:
-        reader.execute("BEGIN")
-        reader.execute("SELECT count(*) FROM sqlite_master").fetchone()
-        stamp = _stamp(os.lstat(source))
-        if stamp[0] != inode:
-            raise MoveAbandoned
-        yield reader, stamp
-    finally:
-        reader.close()
+    with _stamped(source) as fd:
+        uri = f"file:{quote(os.fsencode(source))}?mode=rw"
+        reader = sqlite3.connect(uri, uri=True, timeout=_BUSY_SECONDS, isolation_level=None)
+        try:
+            reader.execute("BEGIN")
+            if reader.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+                raise MoveAbandoned
+            stamp = _db_stamp(fd, source)
+            if stamp is None or stamp[0] != inode:
+                raise MoveAbandoned
+            yield reader, stamp
+        finally:
+            reader.close()
 
 
 def _copy_database(reader, target):
@@ -533,6 +664,190 @@ def _backup_into(source, inode, destination, planned, uid):
         os.close(fd)
 
 
+def _merge(part, uid):
+    """Add the old cache's rows to the cache at its destination, then retire it.
+
+    True if it was retired. A source that changed after the merge committed,
+    as an older release still running can change it, stays where it is with
+    no marker, and the next start adds what it gained. So does one whose write
+    lock cannot be taken to remove it.
+    """
+    _, source, destination = part.moves[0]
+    step = "opening the old database"
+    try:
+        fd, info = _opened(source, uid)
+        os.close(fd)
+        step = "merging the databases"
+        stamp = _merge_into(source, info.st_ino, destination, uid)
+    except Exception as e:
+        logger.warning(
+            "could not merge the cache from the previous install's location (%s: %s); "
+            "it stays there and the next start tries again",
+            step,
+            type(e).__name__,
+        )
+        return False
+    try:
+        with _writers_held_off(source) as read_stamp:
+            try:
+                changed = read_stamp() != stamp
+            except OSError:
+                changed = True
+            if not changed:
+                _retire("db", source, destination, "merged")
+    except Exception as e:
+        logger.warning(
+            "merged the cache from the previous install's location, but could not lock it to "
+            "remove it (%s); it stays there and the next start tries again",
+            type(e).__name__,
+        )
+        return False
+    if changed:
+        logger.warning(
+            "merged the cache from the previous install's location, but it changed meanwhile, "
+            "so it stays there and the next start adds what is new"
+        )
+        return False
+    _mark(part)
+    return True
+
+
+def _quoted(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _merge_into(source, inode, destination, uid):
+    """Add every row the old database holds and the cache lacks, in one transaction.
+
+    The cache's write lock is taken before the old database is attached: in
+    the other order, the commit fails while anything reads the old database.
+    Both must pass SQLite's quick check: merged into a damaged cache, the rows
+    stay damaged and the old database, the one sound copy, is retired. The
+    old database's read lock, which its quick check takes, holds from there
+    to the commit, so an older release cannot write to it meanwhile. Its
+    stamp's descriptor is opened before it is attached and closed after the
+    connection, so no close drops that lock. It is attached by a `mode=rw`
+    URI, so one removed since it was checked is not created empty and merged
+    as nothing. Returns the old database's stamp under its read lock.
+    """
+    fd = _checked(destination, None, uid)
+    try:
+        with _stamped(source) as old_fd:
+            uri = f"file:{quote(os.fsencode(destination))}?mode=rw"
+            target = sqlite3.connect(uri, uri=True, timeout=_BUSY_SECONDS, isolation_level=None)
+            try:
+                target.execute("BEGIN IMMEDIATE")
+                if not _still_names(destination, fd):
+                    raise MoveAbandoned
+                if target.execute("PRAGMA main.quick_check").fetchone()[0] != "ok":
+                    raise MoveAbandoned
+                old = f"file:{quote(os.fsencode(source))}?mode=rw"
+                target.execute("ATTACH ? AS old", (old,))
+                if target.execute("PRAGMA old.quick_check").fetchone()[0] != "ok":
+                    raise MoveAbandoned
+                stamp = _db_stamp(old_fd, source)
+                if stamp is None or stamp[0] != inode:
+                    raise MoveAbandoned
+                _add_rows(target)
+                _make_private(fd, uid)
+                target.execute("COMMIT")
+            finally:
+                target.close()
+        return stamp
+    finally:
+        os.close(fd)
+
+
+def _tables(conn, schema):
+    rows = conn.execute(
+        f"SELECT name FROM {schema}.sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+    )
+    return [row[0] for row in rows]
+
+
+def _add_rows(conn):
+    """Copy the attached old cache's rows the cache lacks, and mark each type that gained some.
+
+    `id` is left out, since the two caches number their rows independently,
+    and so is `sync_log`, whose attempts belong to the cache that made them.
+    A row the cache holds already, or whose unique key it holds, is kept as
+    the cache has it. SQLite never counts two NULLs in a unique key as a
+    clash, so a key that also has a NOT NULL column is compared with `IS`,
+    under which they are: a workout with no category recorded at the same
+    start is the same workout. A key of nullable columns alone, `grpid`, is
+    left to the constraint, as its writer leaves it. A row that breaks a
+    constraint other than a unique key raises, rather than being dropped. A
+    cache lacking a table or a column the old one has, which the planner
+    leaves waiting, is checked for again here, under its write lock.
+    """
+    if config.columns_lacking(conn, "main", "old"):
+        raise MoveAbandoned
+    old = set(_tables(conn, "old"))
+    for table in _tables(conn, "main"):
+        if table == "sync_log":
+            continue
+        theirs = {
+            row[0] for row in conn.execute("SELECT name FROM pragma_table_info(?, 'old')", (table,))
+        }
+        info = conn.execute("SELECT name, \"notnull\" FROM pragma_table_info(?, 'main')", (table,))
+        notnull = {name: bool(flag) for name, flag in info if name != "id" and name in theirs}
+        if not notnull:
+            continue
+        names, quoted = ", ".join(_quoted(c) for c in notnull), _quoted(table)
+        clashes = " OR ".join(
+            "(" + " AND ".join(f"m.{_quoted(c)} IS o.{_quoted(c)}" for c in key) + ")"
+            for key in _unique_keys(conn, table)
+            if set(key) <= set(notnull) and any(notnull[c] for c in key)
+        )
+        guard = f"NOT EXISTS (SELECT 1 FROM main.{quoted} m WHERE {clashes})" if clashes else "true"
+        before = conn.total_changes
+        conn.execute(
+            f"INSERT INTO main.{quoted} ({names}) SELECT * FROM "
+            f"(SELECT {names} FROM old.{quoted} EXCEPT SELECT {names} FROM main.{quoted}) AS o "
+            f"WHERE {guard} ON CONFLICT DO NOTHING"
+        )
+        added = conn.total_changes - before
+        if added and table in DATA_TYPES:
+            _mark_backfill(conn, DATA_TYPES[table], added, "sync_log" in old)
+
+
+def _unique_keys(conn, table):
+    """The column lists of the cache table's unique constraints."""
+    keys = []
+    for name, unique in conn.execute(
+        "SELECT name, \"unique\" FROM pragma_index_list(?, 'main')", (table,)
+    ):
+        if unique:
+            columns = conn.execute("SELECT name FROM pragma_index_info(?, 'main')", (name,))
+            keys.append([column for (column,) in columns])
+    return keys
+
+
+def _last_ok(conn, schema, data_type):
+    return conn.execute(
+        f"SELECT MAX(synced_at) FROM {schema}.sync_log WHERE data_type = ? AND status = 'ok'",
+        (data_type,),
+    ).fetchone()[0]
+
+
+def _mark_backfill(conn, data_type, added, old_has_log):
+    """Make the next sync of `data_type` reach back to the older of the two last syncs.
+
+    Neither cache holds what Withings recorded between the old one's last
+    sync and the new one's first.
+    """
+    synced = [_last_ok(conn, "main", data_type)]
+    if old_has_log:
+        synced.append(_last_ok(conn, "old", data_type))
+    synced = [when for when in synced if when]
+    if synced:
+        conn.execute(
+            "INSERT INTO main.sync_log (synced_at, data_type, status, records_added, notes) "
+            "VALUES (?, ?, 'backfill', ?, '')",
+            (min(synced), data_type, added),
+        )
+
+
 def _place(temp, inode, destination):
     """Give `temp`'s contents the name `destination`, unless something has it already.
 
@@ -566,8 +881,8 @@ def _place(temp, inode, destination):
     return created
 
 
-def _retire(kind, source, destination):
-    """Deal with a source once its copy is in place.
+def _retire(kind, source, destination, done="moved"):
+    """Deal with a source once its copy is in place, or its rows are merged.
 
     On POSIX the client and token files are replaced by links to their new
     copies, so an older release still running from that environment, which
@@ -589,7 +904,8 @@ def _retire(kind, source, destination):
             os.unlink(source)
     except Exception as e:
         logger.warning(
-            "moved the %s, but could not take it out of the previous install's location (%s)",
+            "%s the %s, but could not take it out of the previous install's location (%s)",
+            done,
             _WHAT[kind],
             type(e).__name__,
         )

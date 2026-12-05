@@ -221,44 +221,193 @@ def check_environment() -> list[Finding]:
     return findings
 
 
+# Said only where the next sync is a type's first: `--days` reaches back on that
+# sync alone, and every later one starts from the last that succeeded.
+_FETCH_HISTORY = "run `withings-mcp sync --days N` to fetch N days of history"
+
+
+def _tried(part):
+    """Whether a start has already tried what this cache part plans, and it is still to do.
+
+    A start that tries leaves `config.TRIED_NAME` in the cache's folder, holding
+    what it tried on which old cache, and removes it once that succeeds. A sign
+    left for another source or another try does not count. Read without
+    following a link or blocking, and never shown. Not the lock file: 0.12.0
+    left one at every start that planned.
+    """
+    if part.name != "cache" or part.status not in ("move", "merge"):
+        return False
+    expected = config.attempt_record(part.status, part.moves[0][1])
+    sign = part.marker.parent / config.TRIED_NAME
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(sign, flags | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return False
+    try:
+        return os.read(fd, len(expected) + 1) == expected
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
+def _cannot_merge(part):
+    """The previous install finding for a cache in use that lacks what the old one has.
+
+    No release has made such a cache, so what it lacks is not named.
+    """
+    left = ", ".join(str(path) for path in part.sources)
+    return Finding(
+        "previous install",
+        WARN,
+        f"A previous install's cache at {left} is not merged into {config.DB_PATH}. "
+        "The cache in use lacks a table or a column the old cache has. "
+        "A merge would leave out what the old cache holds there. Neither cache is changed.",
+        f"{_set_aside(config.DB_PATH)} Whatever the cache you moved holds stays in that "
+        "file. That clears this warning.",
+    )
+
+
+def _cannot_merge_pending():
+    plan = _pending()
+    return plan is not None and any(
+        part.status == "waiting" and part.reason == config.CANNOT_MERGE for part in plan.parts
+    )
+
+
+def _set_aside(path):
+    """How to put aside a cache that cannot be used, keeping whatever it holds."""
+    steps = f"Quit every MCP client, and move {path} out of its folder."
+    plan = _pending()
+    # Once the cache in use is out of the way, each of these brings the old one there whole.
+    arriving = ("move", "merge", "waiting")
+    if plan is not None and any(p.name == "cache" and p.status in arriving for p in plan.parts):
+        return f"{steps} Start them again, and the next start brings the old cache there whole."
+    # Before the clients start, as their first read syncs the default span and
+    # `--days` reaches back on a type's first sync only.
+    return (
+        f"{steps} Then {_FETCH_HISTORY}, and start them again. Whatever the cache you moved "
+        "holds stays in that file. Or restore the database from a backup."
+    )
+
+
 def _describe_part(part) -> list[Finding]:
     """What a previous install's sign-in or cache is waiting on, if anything."""
-    redo = "withings-mcp auth" if part.name == "sign-in" else "withings-mcp sync"
     left = ", ".join(str(path) for path in part.sources)
+    if part.status == "refused" and part.reason == config.ANOTHER_SIGN_IN:
+        token = part.sources[0].parent / "config" / "withings_tokens.json"
+        return [
+            Finding(
+                "previous install",
+                WARN,
+                f"The cache from a previous install at {left} is not merged into "
+                f"{config.DB_PATH}. Its environment holds a sign-in of its own at {token}, "
+                "which may be for another Withings account. Neither cache is changed.",
+                "If that sign-in is for the same Withings account as this one, delete "
+                f"{token}, and the next start merges the cache. If it is for another "
+                "account, move the old cache out of that folder and keep it apart. "
+                "Either clears this warning.",
+            )
+        ]
+    if part.status == "refused" and part.reason == config.IN_WAL_MODE:
+        return [
+            Finding(
+                "previous install",
+                WARN,
+                f"The cache from a previous install is left at {left}, because it is in WAL "
+                "mode, which no release of this server sets.",
+                "Once nothing has it open, open it in the sqlite3 shell and run "
+                "`PRAGMA journal_mode=DELETE;`. The next start then brings it here. Or move "
+                "it out of that folder, with any file beside it whose name ends in `-wal`. "
+                "Either clears this warning.",
+            )
+        ]
+    if part.status == "refused" and part.name == "cache":
+        # Never offered for deletion: deleting it would delete the history it holds.
+        return [
+            Finding(
+                "previous install",
+                WARN,
+                f"The cache from a previous install is left at {left}, because {part.reason}.",
+                "If you trust it, make it a regular file of your own, in a folder of your own "
+                "that nobody else can write. The next start then brings it here. If you do not "
+                "trust it, move it out of that folder. Either clears this warning, and whatever "
+                "it holds stays in the file.",
+            )
+        ]
     if part.status == "refused":
         return [
             Finding(
                 "previous install",
                 WARN,
-                f"The {part.name} from a previous install is left at {left}, "
-                f"because {part.reason}.",
+                f"The sign-in from a previous install is left at {left}, because {part.reason}.",
                 "If you trust those files, move them to the paths above yourself. "
-                f"Otherwise delete them and run `{redo}`. Either clears this warning.",
+                "Otherwise delete them and run `withings-mcp auth`. Either clears this warning.",
             )
         ]
-    if part.status == "waiting" and part.reason == config.CANNOT_FILL:
+    if part.status == "unreadable":
         return [
             Finding(
                 "previous install",
                 WARN,
-                f"A previous install's cache at {left} is left where it is, because "
-                f"{config.DB_PATH} could not be read as an empty cache: it is not a regular "
-                "file, this user cannot look at it, SQLite cannot read it, it is in WAL mode, "
-                "or a sync held it locked. Neither is changed.",
-                "If a sync was running, run this again once it has finished. Otherwise move "
-                "what is at that path out of the way and the next start brings the old cache "
-                "there, or delete the old cache. Either clears this warning.",
+                f"The cache from a previous install at {left} is left where it is, because "
+                "SQLite cannot read it or finds it damaged.",
+                "Move it out of that folder to clear this warning. Whatever it holds stays in "
+                "the file.",
             )
         ]
+    if part.status == "waiting" and part.reason == config.CANNOT_MERGE:
+        return [_cannot_merge(part)]
     if part.status == "waiting":
         return [
             Finding(
                 "previous install",
                 WARN,
-                f"A previous install's cache at {left} is left where it is, because the "
-                f"cache at {config.DB_PATH} already holds data. Neither is changed.",
-                "To keep the old one instead, stop the server and move it over this one "
-                "yourself. Deleting either one clears this warning.",
+                f"A previous install's cache at {left} is not brought across, because "
+                f"{config.DB_PATH} could not be read as a cache. Perhaps it is not a regular "
+                "file, or this user cannot look at it. Perhaps SQLite cannot read it, or it "
+                "fails SQLite's quick check, or a sync held it locked. Neither cache is changed.",
+                "If a sync was running, run this again once it has finished. Otherwise quit "
+                f"every MCP client, and move {config.DB_PATH} out of its folder. Start them "
+                "again, and the next start brings the old cache there whole. Either clears "
+                "this warning.",
+            )
+        ]
+    if _tried(part):
+        old = part.moves[0][1]
+        if part.status == "merge":
+            detail = "merged into this one"
+            # The cache in use has synced, so `--days` would reach back no further.
+            way_out = (
+                f"quit every MCP client, and move {config.DB_PATH} out of its folder. Start "
+                "them again, and the next start brings the old cache there whole. Whatever "
+                "the cache you moved holds stays in that file."
+            )
+        else:
+            detail = "moved here"
+            way_out = (
+                f"quit every MCP client, and move {old} out of its folder. Then "
+                f"{_FETCH_HISTORY}, and start them again. Whatever the old cache holds stays "
+                "in that file."
+            )
+        return [
+            Finding(
+                "previous install",
+                FAIL,
+                f"The cache from a previous install at {old} is still to be {detail}: a start "
+                "has already tried and could not.",
+                "If another start is doing it now, run this again in a moment. Otherwise the "
+                f"server's log says why at each start. If every start fails, {way_out}",
+            )
+        ]
+    if part.status == "merge":
+        return [
+            Finding(
+                "previous install",
+                OK,
+                f"The cache from a previous install at {left} will be merged into this one on "
+                "the next start of the server, `auth` or `sync`.",
             )
         ]
     if part.status == "move":
@@ -506,14 +655,14 @@ def check_database() -> list[Finding]:
     if not os.access(path, os.R_OK):
         # Reported before opening, because the open would fail with the same
         # error SQLite raises for a corrupt file - and that path recommends
-        # deleting the database, which would be catastrophic advice here.
+        # setting the database aside, which would be the wrong advice here.
         return findings + [
             Finding(
                 "database",
                 FAIL,
                 "Database exists but is not readable by this user. Nothing can be "
                 "queried, and this says nothing about whether its contents are sound.",
-                "Fix ownership/permissions - do not delete it.",
+                "Fix ownership/permissions. Do not delete it.",
             )
         ]
 
@@ -541,10 +690,10 @@ def check_database() -> list[Finding]:
                         "database",
                         FAIL,
                         "Database fails its integrity check.",
-                        "Restore from backup, or delete it and re-sync.",
+                        _set_aside(path),
                     )
                 ]
-            findings.extend(_check_schema(conn))
+            findings.extend(_check_schema(conn, path))
             if _will_be_moved_to(path):
                 findings.append(
                     Finding(
@@ -560,8 +709,8 @@ def check_database() -> list[Finding]:
         # Split from DatabaseError below on purpose. SQLite raises this when it
         # cannot open or read the file - locked by a running sync, or blocked by
         # permissions - which says nothing about the contents. Sharing the
-        # corruption branch would tell a user with a healthy database to delete
-        # it.
+        # corruption branch would tell a user with a healthy database to set it
+        # aside.
         return findings + [
             Finding(
                 "database",
@@ -577,20 +726,23 @@ def check_database() -> list[Finding]:
                 "database",
                 FAIL,
                 f"{path} is not a readable SQLite database.",
-                "Restore from backup, or delete it and re-sync.",
+                _set_aside(path),
             )
         ]
 
     return findings
 
 
-def _check_schema(conn: sqlite3.Connection) -> list[Finding]:
+def _check_schema(conn: sqlite3.Connection, path: Path) -> list[Finding]:
     """Separate drift the next ordinary open repairs from drift it does not.
 
     A whole missing table is recreated by get_db()'s `CREATE TABLE IF NOT
-    EXISTS`, so it needs no remedy - but the history it held is gone, which is
-    worth saying. A missing column has no such recovery: this server has no
-    migration step, so the column stays missing and its inserts keep failing.
+    EXISTS`, but empty: its type's sync log keeps its last success, and a sync
+    starts from there, so the history it held is not fetched again. A missing
+    column has no recovery at all: this server has no migration step, so the
+    column stays missing and its inserts keep failing. Either way the way out is
+    to move the cache aside. Where a previous install's cache waits on this one,
+    the fix points to that finding, which says so.
     """
     expected = _reference_schema()
     present = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -604,15 +756,21 @@ def _check_schema(conn: sqlite3.Connection) -> list[Finding]:
         if columns - actual:
             problems.append(f"{table}.{'/'.join(sorted(columns - actual))}")
 
+    # Where the previous install's cache waits on this drift, its finding has the
+    # way out, and the old cache still holds those rows.
+    if _cannot_merge_pending():
+        fix = "The previous install finding above says how to bring the old cache's rows here."
+    else:
+        fix = _set_aside(path)
     findings = []
     if problems:
         findings.append(
             Finding(
                 "schema",
                 FAIL,
-                f"Database predates this version and has no migration for: "
-                f"{', '.join(problems)}. Syncing these types will fail.",
-                "Back the database up, then re-create and re-import it.",
+                f"The database lacks columns this version uses: {', '.join(problems)}. "
+                "Syncing those tables will fail.",
+                fix,
             )
         )
     if absent:
@@ -621,8 +779,8 @@ def _check_schema(conn: sqlite3.Connection) -> list[Finding]:
                 "schema",
                 WARN,
                 f"{len(absent)} table(s) absent: {', '.join(absent)}. They are recreated "
-                "empty on the next open, so any history in them is lost.",
-                "Re-sync to refill them.",
+                "empty on the next open, and a sync only fetches from each type's last success.",
+                fix,
             )
         )
     if not findings:
@@ -752,8 +910,9 @@ def check_sync_health() -> list[Finding]:
             FAIL if auth else WARN,
             f"Last sync failed for: {types} ({'auth' if auth else 'error'}, most recent "
             f"{max(r['synced_at'] for r in failing)}).{replaced}",
-            "Run `withings-mcp auth` if this is an auth failure, then `withings-mcp sync "
-            "--days N` to backfill what was missed.",
+            # A sync starts from each type's last success, so `--days` changes
+            # nothing once a type has one.
+            "Run `withings-mcp auth` if this is an auth failure, then `withings-mcp sync`.",
         )
     ]
 
