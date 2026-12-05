@@ -351,25 +351,22 @@ def test_a_cache_held_locked_past_the_wait_is_not_said_to_hold_data(tmp_path, ho
 def test_a_cache_that_cannot_be_examined_waits_and_the_rest_is_still_planned(
     tmp_path, home, monkeypatch
 ):
-    """It vanished or turned unreadable after it was seen to exist."""
+    """It vanished or turned unreadable after it was seen to exist.
+
+    Refused at the planner's own look, whether or not `os.path.exists` calls
+    `os.stat`, which on Windows it does not.
+    """
     module_file = _env(tmp_path / "env")
     _plant(module_file)
     destination = _new(home)["db"]
     _database(destination, [])
-    real_stat, seen = os.stat, []
+    cannot_look = _CannotLook(config.os, destination)
 
-    def stat_(path, *args, **kwargs):
-        if Path(path) == destination:
-            seen.append(path)
-            if len(seen) > 1:
-                raise PermissionError("denied")
-        return real_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "stat", stat_)
+    monkeypatch.setattr(config, "os", cannot_look)
     plan = _plan(module_file, home)
     monkeypatch.undo()
 
-    assert len(seen) > 1, "the cache was never examined, so this proves nothing"
+    assert cannot_look.seen, "the cache was never examined, so this proves nothing"
     assert _parts(plan) == {"cache": ("waiting", config.CANNOT_FILL), "sign-in": ("move", None)}
 
 
@@ -681,3 +678,21 @@ class _ForeignFolder:
         values = list(result)
         values[stat.ST_UID] = result.st_uid + 1
         return os.stat_result(values)
+
+
+class _CannotLook:
+    """`os` as the planner sees it, but refusing to look at one path."""
+
+    def __init__(self, real, path):
+        self._real = real
+        self._path = Path(path)
+        self.seen = []
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def stat(self, path, *args, **kwargs):
+        if Path(path) == self._path:
+            self.seen.append(path)
+            raise PermissionError("denied")
+        return self._real.stat(path, *args, **kwargs)
