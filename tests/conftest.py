@@ -21,7 +21,9 @@ from withings_mcp import config, migrate  # noqa: E402
 
 _problem = isolation.checkout_problem(withings_mcp.__file__, Path(__file__).resolve().parents[1])
 if _problem:
-    pytest.exit(f"refusing to run: {_problem}", returncode=3)
+    # Raised while conftest is imported, so pytest exits with its usage-error
+    # status, 4, whatever status is asked for here.
+    pytest.exit(f"refusing to run: {_problem}")
 
 
 @pytest.fixture(autouse=True)
