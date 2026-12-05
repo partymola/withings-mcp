@@ -170,3 +170,4 @@ def test_a_child_without_the_copy_runs_nothing(tmp_path):
     ran = run_child(site, home, "print('ran')")
     assert ran.returncode != 0
     assert "ran" not in ran.stdout
+    assert "there is no copy of the package" in ran.stderr

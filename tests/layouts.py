@@ -16,6 +16,9 @@ import sys
 assert pathlib.Path.home().resolve().is_relative_to(pathlib.Path({home!r}).resolve()), (
     "the home directory is " + str(pathlib.Path.home()) + ", not the one given"
 )
+assert (pathlib.Path({site!r}) / "withings_mcp" / "__init__.py").is_file(), (
+    "there is no copy of the package in " + {site!r}
+)
 sys.path.insert(0, {site!r})
 import withings_mcp
 assert pathlib.Path(withings_mcp.__file__).resolve().is_relative_to(
