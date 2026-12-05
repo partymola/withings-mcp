@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 
 from .config import (
     CONFIG_DIR,
+    RUNS_FROM_UV_CACHE,
     WITHINGS_AUTH_URL,
     WITHINGS_CALLBACK_PORT,
     WITHINGS_CLIENT_PATH,
@@ -34,6 +35,7 @@ from .config import (
     WITHINGS_TOKEN_URL,
     WITHINGS_TOKENS_PATH,
     is_token,
+    make_private_dir,
     token_expiry,
 )
 from .errors import WithingsError
@@ -126,7 +128,7 @@ def _save_json(path, data):
     0600. Windows ignores the mode and governs access by inherited ACLs.
     """
     path = Path(os.path.realpath(path))
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_private_dir(path.parent)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
         with os.fdopen(fd, "w") as handle:
@@ -509,7 +511,7 @@ def _save_or_exit(path, data, what):
 
 def setup_auth():
     """Interactive OAuth setup. Prompts for credentials, opens browser, exchanges code."""
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    make_private_dir(CONFIG_DIR)
 
     creds = None
     if WITHINGS_CLIENT_PATH.exists():
@@ -639,5 +641,9 @@ def setup_auth():
     _save_or_exit(WITHINGS_TOKENS_PATH, token_store, "tokens")
     print("Tokens saved.")
     print("\nSetup complete. Register with Claude Code:")
-    command = sys.executable.replace("/bin/python", "/bin/withings-mcp")
+    # Under uvx the interpreter sits in the uv cache, which a cache clean deletes.
+    if RUNS_FROM_UV_CACHE:
+        command = "uvx withings-mcp"
+    else:
+        command = sys.executable.replace("/bin/python", "/bin/withings-mcp")
     print(f"  claude mcp add -s user withings -- {command}")

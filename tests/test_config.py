@@ -18,6 +18,10 @@ from withings_mcp import config
 
 _ENV_KEYS = ("WITHINGS_MCP_CONFIG_DIR", "WITHINGS_MCP_DB_PATH")
 
+# This repository, found from the test's own location rather than from config.
+# `conftest.py` stops the session unless the package is this checkout's source.
+_REPO = Path(__file__).resolve().parents[1]
+
 
 @pytest.fixture(autouse=True)
 def _restore_config():
@@ -36,12 +40,12 @@ def _reload_with(env):
 
 
 class TestDefaults:
-    def test_defaults_sit_under_package_root(self):
+    def test_a_checkout_keeps_its_files_in_the_checkout(self):
         cfg = _reload_with({})
-        # Derive the expected root independently of the SUT's own parent-walk.
-        root = Path(cfg.__file__).resolve().parents[2]
-        assert cfg.CONFIG_DIR == root / "config"
-        assert cfg.DB_PATH == root / "withings.db"
+        assert not cfg.INSTALLED
+        assert cfg.CONFIG_DIR == _REPO / "config"
+        assert cfg.DB_PATH == _REPO / "withings.db"
+        assert cfg.CONFIG_DIR_IS_DEFAULT and cfg.DB_PATH_IS_DEFAULT
 
     def test_credential_paths_derive_from_config_dir(self):
         cfg = _reload_with({})
@@ -70,7 +74,8 @@ class TestEnvOverrides:
     def test_db_path_override_alone_leaves_config_default(self):
         cfg = _reload_with({"WITHINGS_MCP_DB_PATH": "/var/data/withings.sqlite"})
         assert cfg.DB_PATH == Path("/var/data/withings.sqlite")
-        assert cfg.CONFIG_DIR == cfg._PACKAGE_ROOT / "config"
+        assert cfg.CONFIG_DIR == _REPO / "config"
+        assert (cfg.CONFIG_DIR_IS_DEFAULT, cfg.DB_PATH_IS_DEFAULT) == (True, False)
 
 
 class TestTheTokenRule:

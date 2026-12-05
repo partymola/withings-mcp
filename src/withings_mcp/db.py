@@ -5,7 +5,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .config import DB_PATH
+from .config import DB_PATH, make_private_dir
 
 logger = logging.getLogger(__name__)
 
@@ -112,8 +112,9 @@ CREATE TABLE IF NOT EXISTS sync_log (
 
 
 def get_db(db_path: Path | str | None = None) -> sqlite3.Connection:
-    """Open a database connection and ensure the schema exists."""
+    """Open a database connection, creating the database and its directory if needed."""
     path = str(db_path or DB_PATH)
+    make_private_dir(Path(path).parent)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
