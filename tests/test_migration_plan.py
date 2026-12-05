@@ -362,9 +362,9 @@ def test_a_cache_that_cannot_be_examined_waits_and_the_rest_is_still_planned(
     _database(destination, [])
     cannot_look = _CannotLook(config.os, destination)
 
-    monkeypatch.setattr(config, "os", cannot_look)
-    plan = _plan(module_file, home)
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(config, "os", cannot_look)
+        plan = _plan(module_file, home)
 
     assert cannot_look.seen, "the cache was never examined, so this proves nothing"
     assert _parts(plan) == {"cache": ("waiting", config.CANNOT_FILL), "sign-in": ("move", None)}

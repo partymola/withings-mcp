@@ -660,17 +660,17 @@ def test_a_reader_arriving_just_before_the_fill_does_not_hang_the_start(
             kwargs["factory"] = ReaderArrivesAfterTheCheck
         return real_connect(database, *args, **kwargs)
 
-    monkeypatch.setattr(sqlite3, "connect", connect)
-    try:
-        mover = threading.Thread(target=_start, args=(env, home), daemon=True)
-        mover.start()
-        mover.join(timeout=30)
-        assert not mover.is_alive(), "the copy waited on the destination's reader without limit"
-    finally:
-        for reader in readers:
-            reader.execute("ROLLBACK")
-            reader.close()
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(sqlite3, "connect", connect)
+        try:
+            mover = threading.Thread(target=_start, args=(env, home), daemon=True)
+            mover.start()
+            mover.join(timeout=30)
+            assert not mover.is_alive(), "the copy waited on the destination's reader without limit"
+        finally:
+            for reader in readers:
+                reader.execute("ROLLBACK")
+                reader.close()
 
     assert readers, "the reader never arrived, so this proves nothing"
     assert _logged(capture) == [_failure("cache", "copying the database", "TimeoutError")]
@@ -954,9 +954,9 @@ def test_a_planned_inode_number_now_used_by_something_else_is_not_filled(
         values[stat.ST_MODE] = stat.S_IFIFO | 0o644
         return os.stat_result(values)
 
-    monkeypatch.setattr(os, "fstat", fstat)
-    _start(env, home)
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fstat", fstat)
+        _start(env, home)
 
     assert _logged(capture) == [_failure("cache", "copying the database", "MoveAbandoned")]
     assert "t" not in _tables(new)
@@ -1037,45 +1037,43 @@ def test_a_link_at_the_cache_swapped_to_another_file_never_gets_it_filled(
 
         return hook
 
-    if when == "before-the-check":
-        point_at(target)
-    elif when == "after-resolving-it":
-        realpath = os.path.realpath
+    realpath, real_connect = os.path.realpath, sqlite3.connect
 
-        def resolve_then_swap(path, *args, **kwargs):
-            resolved = realpath(path, *args, **kwargs)
-            if Path(path) == new and os.readlink(new) == str(planned):
-                point_at(target)
-            return resolved
-
-        monkeypatch.setattr(os.path, "realpath", resolve_then_swap)
-    elif when == "just-for-sqlites-open":
-        real_connect = sqlite3.connect
-
-        def connect(database, *args, **kwargs):
-            if "mode=rw" not in str(database) or source in str(database):
-                return real_connect(database, *args, **kwargs)
+    def resolve_then_swap(path, *args, **kwargs):
+        resolved = realpath(path, *args, **kwargs)
+        if Path(path) == new and os.readlink(new) == str(planned):
             point_at(target)
-            try:
-                return real_connect(database, *args, **kwargs)
-            finally:
-                point_at(planned)
+        return resolved
 
-        monkeypatch.setattr(sqlite3, "connect", connect)
-    elif when == "after-the-check":
-        tripwire.after = swap_after("open", (str(new), str(planned)))
-    else:
-        uris = {f"file:{quote(os.fsencode(p))}?mode=rw" for p in (new, planned)}
-        tripwire.after = swap_after("connect", uris)
-    try:
-        mover = threading.Thread(target=migrate.apply, args=(plan,), daemon=True)
-        mover.start()
-        mover.join(timeout=30)
-    finally:
-        tripwire.after = None
-        if swapped_for == "a-pipe":
-            _release_a_reader(target)
-    monkeypatch.undo()
+    def connect(database, *args, **kwargs):
+        if "mode=rw" not in str(database) or source in str(database):
+            return real_connect(database, *args, **kwargs)
+        point_at(target)
+        try:
+            return real_connect(database, *args, **kwargs)
+        finally:
+            point_at(planned)
+
+    with monkeypatch.context() as patched:
+        if when == "before-the-check":
+            point_at(target)
+        elif when == "after-resolving-it":
+            patched.setattr(os.path, "realpath", resolve_then_swap)
+        elif when == "just-for-sqlites-open":
+            patched.setattr(sqlite3, "connect", connect)
+        elif when == "after-the-check":
+            tripwire.after = swap_after("open", (str(new), str(planned)))
+        else:
+            uris = {f"file:{quote(os.fsencode(p))}?mode=rw" for p in (new, planned)}
+            tripwire.after = swap_after("connect", uris)
+        try:
+            mover = threading.Thread(target=migrate.apply, args=(plan,), daemon=True)
+            mover.start()
+            mover.join(timeout=30)
+        finally:
+            tripwire.after = None
+            if swapped_for == "a-pipe":
+                _release_a_reader(target)
 
     assert not mover.is_alive(), "the move hung on what the cache's link points at"
     assert _as_it_is(target) == before[1], "the file the link was pointed at changed"
@@ -1125,7 +1123,6 @@ def test_an_empty_cache_replaced_by_another_file_is_left_alone(
             kwargs["factory"] = Recorded
         return real_connect(database, *args, **kwargs)
 
-    monkeypatch.setattr(sqlite3, "connect", connect)
     call, path = ("open", real) if when == "after-the-check" else ("connect", uri)
 
     def replace(index, name, args, kwargs):
@@ -1134,9 +1131,10 @@ def test_an_empty_cache_replaced_by_another_file_is_left_alone(
             os.replace(replacement, new)
 
     tripwire.after = replace
-    migrate.apply(plan)
+    with monkeypatch.context() as patched:
+        patched.setattr(sqlite3, "connect", connect)
+        migrate.apply(plan)
     tripwire.after = None
-    monkeypatch.undo()
 
     assert statements == ["BEGIN IMMEDIATE"], statements
     assert _logged(capture) == [_failure("cache", "copying the database", "MoveAbandoned")]
@@ -1332,10 +1330,10 @@ def test_a_new_file_that_cannot_be_examined_is_closed_and_removed(
             raise OSError(errno.EIO, "injected failure")
         return real_fstat(fd)
 
-    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
-    monkeypatch.setattr(os, "fstat", fstat)
-    _start(env, home)
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(tempfile, "mkstemp", mkstemp)
+        patched.setattr(os, "fstat", fstat)
+        _start(env, home)
 
     assert len(made) == 1
     fd, temp = made[0]
@@ -1565,13 +1563,13 @@ def test_a_planner_that_misses_an_existing_destination_still_cannot_overwrite_it
             False if Path(path) == new["token"] else real(path, *args, **kwargs)
         )
 
-    monkeypatch.setattr(os.path, "exists", blind(real_exists))
-    monkeypatch.setattr(os.path, "lexists", blind(real_lexists))
-    monkeypatch.setattr(Path, "exists", blind(real_path_exists))
-    plan = _plan(env, home)
-    assert ("token", old["token"], new["token"]) in plan.parts[1].moves
-    migrate.apply(plan)
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:
+        patched.setattr(os.path, "exists", blind(real_exists))
+        patched.setattr(os.path, "lexists", blind(real_lexists))
+        patched.setattr(Path, "exists", blind(real_path_exists))
+        plan = _plan(env, home)
+        assert ("token", old["token"], new["token"]) in plan.parts[1].moves
+        migrate.apply(plan)
 
     assert new["token"].read_text() == "someone else's"
     assert old["token"].read_text() == _TOKEN
