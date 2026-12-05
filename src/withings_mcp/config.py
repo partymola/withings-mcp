@@ -350,7 +350,10 @@ def plan_migration(module_file, layout, uid):
     parts = []
     for name, names, marker in open_parts:
         found = {n: source[n] for n in names if n in source}
-        arrived = os.path.exists(destinations[names[-1]])
+        # One look per path: a file appearing between two would make a cache
+        # with old files found "done", and its marker would strand the old file.
+        present = {n: os.path.exists(destinations[n]) for n in names}
+        arrived = present[names[-1]]
         if (arrived and name == "sign-in") or (arrived and not found):
             parts.append(Part(name, "done", (), marker))
             continue
@@ -364,7 +367,7 @@ def plan_migration(module_file, layout, uid):
         moves = tuple(
             (n, found[n], destinations[n])
             for n in names
-            if n in found and (replaces or not os.path.exists(destinations[n]))
+            if n in found and (replaces or not present[n])
         )
         reason = _refusal([path for _, path, _ in moves], uid)
         if reason:
