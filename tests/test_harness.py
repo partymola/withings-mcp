@@ -16,6 +16,7 @@ import pytest
 
 import withings_mcp
 from tests import isolation
+from tests.layouts import install_copy, purelib, run_child
 from withings_mcp import config, migrate
 
 _REPO = Path(__file__).resolve().parents[1]
@@ -130,3 +131,42 @@ def test_the_mover_and_the_directory_helper_run_through_the_tripwire(tripwire):
         config.sqlite3,
     ]
     assert all(getattr(module, "_tripwire", None) is tripwire for module in watched)
+
+
+# --- The child interpreter -------------------------------------------------
+# A child has no tripwire, so its own checks are all that keep it off the real
+# home directory and off this checkout's code.
+
+
+def _child_tree(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    return install_copy(purelib(tmp_path / "env", "venv")), home
+
+
+def test_a_child_runs_the_copy_from_the_home_it_was_given(tmp_path):
+    site, home = _child_tree(tmp_path)
+    ran = run_child(site, home, "print(pathlib.Path.home())")
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.strip() == str(home)
+
+
+def test_a_child_whose_home_is_elsewhere_runs_nothing(tmp_path):
+    site, home = _child_tree(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    moved = {"HOME": str(elsewhere), "USERPROFILE": str(elsewhere)}
+    ran = run_child(site, home, "print('ran')", moved)
+    assert ran.returncode != 0
+    assert "ran" not in ran.stdout
+    assert "not the one given" in ran.stderr
+
+
+def test_a_child_without_the_copy_runs_nothing(tmp_path):
+    site = purelib(tmp_path / "env", "venv")
+    site.mkdir(parents=True)
+    home = tmp_path / "home"
+    home.mkdir()
+    ran = run_child(site, home, "print('ran')")
+    assert ran.returncode != 0
+    assert "ran" not in ran.stdout

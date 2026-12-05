@@ -10,10 +10,12 @@ from pathlib import Path
 from withings_mcp import config
 
 SRC_PACKAGE = Path(config.__file__).resolve().parent
-_HOME_VARIABLES = ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA")
 _PRELUDE = """
 import pathlib
 import sys
+assert pathlib.Path.home().resolve().is_relative_to(pathlib.Path({home!r}).resolve()), (
+    "the home directory is " + str(pathlib.Path.home()) + ", not the one given"
+)
 sys.path.insert(0, {site!r})
 import withings_mcp
 assert pathlib.Path(withings_mcp.__file__).resolve().is_relative_to(
@@ -52,14 +54,12 @@ def run_child(site, home, code, env=None):
     """Run `code` in a fresh interpreter that imports the copy in `site`, from `home`.
 
     `-I` ignores every PYTHON* variable, so the copy goes on the path in the
-    prelude, which fails the child unless the copy is what it imported, and
-    `-B` keeps bytecode out of it.
+    prelude, which fails the child unless the copy is what it imported and
+    the home directory is `home`. The home variables are set over the
+    suite's own, which point into its sandbox, never removed first, since a
+    child has no tripwire. `-B` keeps bytecode out of it.
     """
-    child_env = {
-        k: v
-        for k, v in os.environ.items()
-        if not k.startswith(("WITHINGS_MCP_", "XDG_")) and k not in _HOME_VARIABLES
-    }
+    child_env = {k: v for k, v in os.environ.items() if not k.startswith(("WITHINGS_MCP_", "XDG_"))}
     drive, rest = os.path.splitdrive(str(home))
     child_env.update(
         HOME=str(home),
@@ -71,7 +71,7 @@ def run_child(site, home, code, env=None):
     )
     child_env.update(env or {})
     return subprocess.run(
-        [sys.executable, "-I", "-B", "-c", _PRELUDE.format(site=str(site)) + code],
+        [sys.executable, "-I", "-B", "-c", _PRELUDE.format(site=str(site), home=str(home)) + code],
         env=child_env,
         cwd=home,
         capture_output=True,
