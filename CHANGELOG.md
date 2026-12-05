@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- After upgrading, restart every MCP client before you run `auth` or `sync` by hand.
+- After upgrading, quit every MCP client, then start them again, before you run `auth` or `sync` by hand.
 - An installed package keeps your sign-in in `~/.config/withings-mcp`. It keeps its cache in `~/.local/share/withings-mcp`. These paths apply on Linux, macOS and Windows. A source checkout keeps its files in the checkout, as before.
 - If the previous install's environment still exists, the first start moves your sign-in and cache to these folders. If something stops the move, the next start tries again. `withings-mcp doctor` shows what is still to move.
 - Do you run two accounts from separate installs? Before upgrading, set each install's `WITHINGS_MCP_CONFIG_DIR` and `WITHINGS_MCP_DB_PATH`. Use the paths `withings-mcp doctor` shows. Otherwise both servers serve one account's health data.
