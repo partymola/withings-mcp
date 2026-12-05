@@ -208,7 +208,7 @@ def query_body(conn: sqlite3.Connection, start_date: str, end_date: str) -> list
     rows = conn.execute(
         """SELECT * FROM body_measurements
         WHERE date >= ? AND date <= ?
-        ORDER BY date""",
+        ORDER BY measured_at""",
         (start_date, end_date),
     ).fetchall()
     return [dict(r) for r in rows]

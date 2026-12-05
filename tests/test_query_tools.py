@@ -250,7 +250,7 @@ class TestGetBody:
         )
         out = _payload(body_tools.withings_get_body("2026-01-01", "2026-01-31"))
         assert out["count"] == 2
-        # query_body orders by date ascending.
+        # query_body orders by time, and the factory times each row on its date.
         assert [m["date"] for m in out["measurements"]] == ["2026-01-10", "2026-01-20"]
         assert out["measurements"][0]["weight_kg"] == 70.0
         assert out["measurements"][1]["weight_kg"] == 71.5
@@ -265,12 +265,41 @@ class TestGetBody:
         assert out["count"] == 1
         assert out["measurements"][0]["date"] == "2026-01-05"
 
-    def test_metrics_filter_keeps_only_requested_plus_date(self, cache):
+    def test_metrics_filter_keeps_only_requested_plus_date_and_time(self, cache):
         cache(db.save_body_measurement, fake_body_db_row(date="2026-01-10", grpid=1001))
         out = _payload(
             body_tools.withings_get_body("2026-01-01", "2026-01-31", metrics="weight_kg,fat_pct")
         )
-        assert set(out["measurements"][0].keys()) == {"date", "weight_kg", "fat_pct"}
+        assert set(out["measurements"][0].keys()) == {"date", "measured_at", "weight_kg", "fat_pct"}
+
+    def test_readings_on_one_day_keep_their_times_and_come_back_in_order(self, cache):
+        """Two blood-pressure readings in a day are told apart only by their time.
+
+        Saved evening first and given the lower group id, so an order by date
+        alone, by insertion or by group id returns them the wrong way round.
+        """
+        evening = fake_body_db_row(
+            date="2026-01-10",
+            grpid=1001,
+            measured_at="2026-01-10T19:30:00+00:00",
+            weight_kg=None,
+            systolic_bp=100,
+        )
+        morning = fake_body_db_row(
+            date="2026-01-10",
+            grpid=1002,
+            measured_at="2026-01-10T07:15:00+00:00",
+            weight_kg=None,
+            systolic_bp=110,
+        )
+        cache(db.save_body_measurement, evening, morning)
+        out = _payload(
+            body_tools.withings_get_body("2026-01-01", "2026-01-31", metrics="systolic_bp")
+        )
+        assert [(m["measured_at"], m["systolic_bp"]) for m in out["measurements"]] == [
+            ("2026-01-10T07:15:00+00:00", 110),
+            ("2026-01-10T19:30:00+00:00", 100),
+        ]
 
     def test_empty_cache_returns_hint_not_data(self, cache):
         out = _payload(body_tools.withings_get_body("2026-01-01", "2026-01-31"))
@@ -285,8 +314,21 @@ class TestGetBody:
         assert out["count"] == 1
         m = out["measurements"][0]
         assert m["date"] == _TS_DATE  # derived from the group timestamp, not the fixture string
+        assert m["measured_at"] == _TS_ISO  # the time, in the form the cache stores it
         assert m["weight_kg"] == 70.0
         assert m["muscle_mass_kg"] == 30.0
+
+    def test_live_readings_come_back_in_time_order_with_their_times(self):
+        """Withings may list the later group first; the reply is ordered by time."""
+        later = fake_measure_group(grpid=1002, timestamp=_TS + 3600)
+        earlier = fake_measure_group(grpid=1001, timestamp=_TS)
+        resp = {"measuregrps": [later, earlier], "more": 0}
+        with patch.object(body_tools.api, "post", return_value=resp):
+            out = _payload(body_tools.withings_get_body(live=True, metrics="weight_kg"))
+        assert [m["measured_at"] for m in out["measurements"]] == [
+            _TS_ISO,
+            "2025-01-15T01:00:00+00:00",
+        ]
 
     def test_live_does_not_touch_cache(self, cache):
         # A seeded cache must be ignored on the live path.

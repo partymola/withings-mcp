@@ -53,9 +53,8 @@ def _fetch_live(start_date, end_date):
         )
 
         for grp in body.get("measuregrps", []):
-            ts = grp.get("date", 0)
-            ds = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
-            entry = {"date": ds}
+            moment = datetime.fromtimestamp(grp.get("date", 0), tz=timezone.utc)
+            entry = {"date": moment.strftime("%Y-%m-%d"), "measured_at": moment.isoformat()}
             for m in grp.get("measures", []):
                 name = resolve_measure_type(m.get("type", 0))
                 if not name.startswith("type_"):
@@ -67,7 +66,7 @@ def _fetch_live(start_date, end_date):
         else:
             break
 
-    return results
+    return sorted(results, key=lambda e: e["measured_at"])
 
 
 @mcp.tool(structured_output=False)
@@ -102,7 +101,11 @@ async def withings_get_body(
 
         live: If true, fetch from Withings API instead of cache.
 
-    Returns measurements sorted by date, one entry per measurement group.
+    Returns one entry per measurement group in time order (with `metrics`,
+    only the groups holding one of them), each with its UTC `date` and
+    `measured_at` (ISO 8601, UTC), so readings on one day can be told
+    apart. Convert `measured_at` to the user's zone before naming a time
+    of day.
     Not for sleep or activity data -- use withings_get_sleep or
     withings_get_activity instead.
     """
@@ -140,11 +143,12 @@ async def withings_get_body(
         # carries one. Keys are dropped as well as groups, or a filtered
         # reply from the cache would carry nulls the live path never emits.
         keep = set(wanted)
+        when = {"date", "measured_at"}
         entries = [
-            {k: v for k, v in e.items() if k == "date" or (k in keep and v is not None)}
+            {k: v for k, v in e.items() if k in when or (k in keep and v is not None)}
             for e in entries
         ]
-        entries = [e for e in entries if set(e) - {"date"}]
+        entries = [e for e in entries if set(e) - when]
 
     if not entries:
         return empty_answer("body measurements", live)

@@ -112,7 +112,7 @@ def test_the_metric_refusal_names_the_bad_value_and_the_usable_ones():
 def test_a_known_metric_still_filters():
     raised, data = body({"metrics": "weight_kg"}, rows=[BODY_ROW])
     assert raised is None, raised
-    assert set(data["measurements"][0]) == {"date", "weight_kg"}
+    assert set(data["measurements"][0]) == {"date", "measured_at", "weight_kg"}
 
 
 def test_a_metric_the_cache_has_no_column_for_is_an_empty_answer_not_a_refusal():
@@ -146,7 +146,7 @@ def test_a_group_that_recorded_none_of_the_asked_metrics_is_dropped():
 def test_whitespace_around_a_metric_is_ignored():
     raised, data = body({"metrics": " weight_kg , fat_pct "}, rows=[BODY_ROW])
     assert raised is None, raised
-    assert set(data["measurements"][0]) == {"date", "weight_kg", "fat_pct"}
+    assert set(data["measurements"][0]) == {"date", "measured_at", "weight_kg", "fat_pct"}
 
 
 @pytest.mark.parametrize("value", ["cycl1ng", "not-a-sport", ""])

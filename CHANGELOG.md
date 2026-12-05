@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `withings_get_body` gives each reading its time as `measured_at`, in UTC, with a `metrics` filter and with `live=True` too. Readings come back in time order. Two blood-pressure readings on one day came back with the same date and nothing to tell them apart.
+
 ### Changed
 
 - After upgrading, restart every MCP client before you run `auth` or `sync` by hand.

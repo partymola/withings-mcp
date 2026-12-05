@@ -219,7 +219,7 @@ def fake_api_response(status=0, body=None):
 def fake_body_db_row(
     date="2026-01-15",
     grpid=1001,
-    measured_at="2026-01-15T08:00:00+00:00",
+    measured_at=None,
     weight_kg=70.0,
     fat_pct=20.0,
     fat_mass_kg=14.0,
@@ -232,10 +232,14 @@ def fake_body_db_row(
     spo2_pct=None,
     temperature_c=None,
 ):
-    """Return a body_measurements row dict (keys match db.save_body_measurement)."""
+    """Return a body_measurements row dict (keys match db.save_body_measurement).
+
+    The time defaults to 08:00 UTC on ``date``, so rows of different dates sort
+    by date without a test having to say when each was taken.
+    """
     return {
         "date": date,
-        "measured_at": measured_at,
+        "measured_at": measured_at or f"{date}T08:00:00+00:00",
         "grpid": grpid,
         "weight_kg": weight_kg,
         "fat_pct": fat_pct,
