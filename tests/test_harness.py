@@ -171,3 +171,17 @@ def test_a_child_without_the_copy_runs_nothing(tmp_path):
     assert ran.returncode != 0
     assert "ran" not in ran.stdout
     assert "there is no copy of the package" in ran.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a symlink needs a privilege on Windows")
+def test_a_child_whose_copy_is_a_link_into_this_checkout_runs_nothing(tmp_path):
+    """Imported through the link, the package resolves here, and here is its old location."""
+    site = purelib(tmp_path / "env", "venv")
+    site.mkdir(parents=True)
+    (site / "withings_mcp").symlink_to(_REPO / "src" / "withings_mcp")
+    home = tmp_path / "home"
+    home.mkdir()
+    ran = run_child(site, home, "print('ran')")
+    assert ran.returncode != 0
+    assert "ran" not in ran.stdout
+    assert "rather than the copy" in ran.stderr
