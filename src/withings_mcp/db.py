@@ -203,6 +203,30 @@ def get_last_sync(conn: sqlite3.Connection, data_type: str) -> str | None:
     return row["synced_at"] if row else None
 
 
+def get_backfill(conn: sqlite3.Connection, data_type: str) -> str | None:
+    """The earliest backfill mark for a data type: the next sync reaches back to it.
+
+    A merge of a previous install's cache writes one, so the span between that
+    cache's last sync and this one's is fetched.
+    """
+    row = conn.execute(
+        "SELECT MIN(synced_at) FROM sync_log WHERE data_type = ? AND status = 'backfill'",
+        (data_type,),
+    ).fetchone()
+    return row[0]
+
+
+def clear_backfill(conn: sqlite3.Connection, data_type: str, start_ymd: str):
+    """Drop the backfill marks a sync from `start_ymd` has covered, uncommitted.
+
+    A mark earlier than that, written by a merge while the sync ran, stays.
+    """
+    conn.execute(
+        "DELETE FROM sync_log WHERE data_type = ? AND status = 'backfill' AND synced_at >= ?",
+        (data_type, start_ymd),
+    )
+
+
 def query_body(conn: sqlite3.Connection, start_date: str, end_date: str) -> list[dict]:
     """Query body measurements within a date range."""
     rows = conn.execute(

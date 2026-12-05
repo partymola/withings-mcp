@@ -53,12 +53,15 @@ def _run_sync(conn, types: list[str], days: int) -> dict:
 
     for dtype in types:
         try:
-            # Determine start date: last sync or N days ago
+            # Determine start date: last sync or N days ago, or a backfill mark before that
             last = db.get_last_sync(conn, dtype)
             if last:
                 start_date = datetime.fromisoformat(last).date()
             else:
                 start_date = today - timedelta(days=days)
+            backfill = db.get_backfill(conn, dtype)
+            if backfill:
+                start_date = min(start_date, datetime.fromisoformat(backfill).date())
 
             end_date = today
             start_ymd = start_date.isoformat()
@@ -84,6 +87,7 @@ def _run_sync(conn, types: list[str], days: int) -> dict:
                 results[dtype] = {"status": "error", "message": f"Unknown type: {dtype}"}
                 continue
 
+            db.clear_backfill(conn, dtype, start_ymd)
             db.log_sync(conn, dtype, "ok", count)
             results[dtype] = {
                 "status": "ok",
@@ -107,19 +111,21 @@ def _run_sync(conn, types: list[str], days: int) -> dict:
 def auto_sync_if_stale(data_type: str) -> None:
     """Trigger an incremental sync if the cache for data_type is not current.
 
-    Checks whether the last successful sync for data_type was before today.
-    If so, runs run_sync([data_type]) to bring the cache up to date.
-    All exceptions are silently swallowed - this is best-effort only.
+    Checks whether the last successful sync for data_type was before today, or
+    a backfill mark is waiting. If so, runs run_sync([data_type]) to bring the
+    cache up to date. All exceptions are silently swallowed - this is
+    best-effort only.
     """
     try:
         conn = db.get_db()
         try:
             last = db.get_last_sync(conn, data_type)
+            backfill = db.get_backfill(conn, data_type)
         finally:
             conn.close()
 
         today = date.today().isoformat()
-        if last is None or last[:10] < today:
+        if last is None or last[:10] < today or backfill:
             run_sync([data_type])
     except Exception:
         pass
