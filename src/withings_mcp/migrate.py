@@ -363,13 +363,16 @@ def _copy(kind, source, destination, replaces, uid):
             data = handle.read()
     descriptor, temp = tempfile.mkstemp(dir=destination.parent, prefix=f".{destination.name}.")
     try:
-        inode = os.fstat(descriptor).st_ino
         if kind == "db":
-            os.close(descriptor)
+            try:
+                inode = os.fstat(descriptor).st_ino
+            finally:
+                os.close(descriptor)
             copied = _backup(source, info.st_ino, temp)
         else:
             copied = _stamp(info)
             with os.fdopen(descriptor, "wb") as handle:
+                inode = os.fstat(descriptor).st_ino
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())

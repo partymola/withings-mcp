@@ -1314,6 +1314,42 @@ def test_a_failed_part_takes_back_only_the_copies_it_placed(env, home, tripwire)
     ]
 
 
+@pytest.mark.parametrize("name", ["db", "token"])
+def test_a_new_file_that_cannot_be_examined_is_closed_and_removed(
+    env, home, capture, monkeypatch, name
+):
+    """Windows cannot remove a file that is still open."""
+    _plant(env, (name,))
+    made = []
+    real_mkstemp, real_fstat = tempfile.mkstemp, os.fstat
+
+    def mkstemp(*args, **kwargs):
+        made.append(real_mkstemp(*args, **kwargs))
+        return made[-1]
+
+    def fstat(fd):
+        if made and fd == made[0][0]:
+            raise OSError(errno.EIO, "injected failure")
+        return real_fstat(fd)
+
+    monkeypatch.setattr(tempfile, "mkstemp", mkstemp)
+    monkeypatch.setattr(os, "fstat", fstat)
+    _start(env, home)
+    monkeypatch.undo()
+
+    assert len(made) == 1
+    fd, temp = made[0]
+    try:
+        with pytest.raises(OSError):
+            os.fstat(fd)
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    assert _temporary_names(Path(temp).parent) == []
+    part = "cache" if name == "db" else "sign-in"
+    assert _logged(capture) == [_failure(part, f"copying the {migrate._WHAT[name]}", "OSError")]
+
+
 def test_a_file_reads_the_same_stamp_through_its_descriptor_and_its_path(tmp_path):
     path = tmp_path / "a-file"
     path.write_text("contents")
