@@ -231,8 +231,20 @@ def _move(part, uid):
 
     A source that changed after its copy was taken, such as a token another
     process refreshed, is left where it is and the part's copies are removed.
+    A copy placed by a hard link keeps its temporary name until the part is
+    settled.
     """
     placed = []
+    try:
+        return _settle(part, uid, placed)
+    finally:
+        for *_, temp in placed:
+            if temp is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(temp)
+
+
+def _settle(part, uid, placed):
     step = "creating the folders"
     try:
         for _, _, destination in part.moves:
@@ -241,11 +253,11 @@ def _move(part, uid):
             step = f"copying the {_WHAT[kind]}"
             result = _copy(kind, source, destination, part.replaces, uid)
             if result is not None:
-                copied, inode = result
-                placed.append((kind, source, destination, copied, inode))
+                copied, inode, temp = result
+                placed.append((kind, source, destination, copied, inode, temp))
         step = "syncing the folder"
         _sync_folder(part.marker.parent)
-        for kind, source, _, copied, _ in placed:
+        for kind, source, _, copied, _, _ in placed:
             step = f"checking the {_WHAT[kind]}"
             if _stamp(os.lstat(source)) != copied:
                 raise MoveAbandoned
@@ -259,7 +271,7 @@ def _move(part, uid):
             type(e).__name__,
         )
         return False
-    for kind, source, destination, _, _ in placed:
+    for kind, source, destination, _, _, _ in placed:
         _retire(kind, source, destination)
     # Placing nothing means something other than this start put files there
     # since it planned; the next start plans from whatever it finds.
@@ -290,11 +302,14 @@ def _sync_folder(folder):
 
 
 def _remove(placed):
-    """Take back the copies this run placed, and nothing that has replaced them since.
+    """Take back the copies this run placed, where the destination still holds their inode.
 
-    A database filled in place was not created by this run, so it stays.
+    A copy placed by a hard link is still held by its temporary name, so its
+    inode number cannot be given to a file created meanwhile. A copy made
+    where hard links are refused is known by its inode number alone. A
+    database filled in place was not created by this run, so it stays.
     """
-    for _, _, destination, _, inode in placed:
+    for _, _, destination, _, inode, _ in placed:
         if inode is None:
             continue
         with contextlib.suppress(OSError):
@@ -331,15 +346,18 @@ def _opened(source, uid):
 def _copy(kind, source, destination, replaces, uid):
     """Copy `source` to `destination`.
 
-    Returns the source's stamp as copied and the inode this run created at
-    `destination` (None for a database filled in place), or None if a file is
-    already at the destination and is kept.
+    Returns the source's stamp as copied, the inode this run created at
+    `destination` and the temporary name still linked to the copy, which the
+    caller removes, or None if a file is already at the destination and is
+    kept. A copy made where hard links are refused is a file of its own, so
+    its temporary name is removed at once and None is returned for it. The
+    inode and the name are both None for a database filled in place.
     """
     fd, info = _opened(source, uid)
     if kind == "db":
         os.close(fd)
         if replaces:
-            return _backup_into(source, info.st_ino, destination, replaces, uid), None
+            return _backup_into(source, info.st_ino, destination, replaces, uid), None, None
     else:
         with os.fdopen(fd, "rb") as handle:
             data = handle.read()
@@ -356,10 +374,19 @@ def _copy(kind, source, destination, replaces, uid):
                 handle.flush()
                 os.fsync(handle.fileno())
         placed = _place(temp, inode, destination)
-        return None if placed is None else (copied, placed)
-    finally:
+    except BaseException:
         with contextlib.suppress(OSError):
             os.unlink(temp)
+        raise
+    if placed is None:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        return None
+    if placed != inode:
+        with contextlib.suppress(OSError):
+            os.unlink(temp)
+        temp = None
+    return copied, placed, temp
 
 
 def _checked(path, planned, uid):

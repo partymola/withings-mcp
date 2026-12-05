@@ -160,6 +160,11 @@ def _logged(caplog):
     return [r.getMessage() for r in caplog.records]
 
 
+def _temporary_names(folder):
+    """The hidden names a move gives its copies before placing them."""
+    return [p.name for p in Path(folder).iterdir() if p.name.startswith(".withings")]
+
+
 def _failure(part, step, error):
     return (
         f"could not move the {part} from the previous install's location ({step}: {error}); "
@@ -509,6 +514,7 @@ def test_a_database_sqlite_cannot_read_still_lets_the_sign_in_move(env, home, ca
     ]
     assert old["db"].read_bytes() == b"this is not a database"
     assert not _new_files(home)["db"].exists()
+    assert _temporary_names(_new_files(home)["db"].parent) == []
     assert _complete(_new_files(home), _PARTS["sign-in"])
     assert not (_new_files(home)["db"].parent / ".migrated").exists()
 
@@ -1274,11 +1280,19 @@ def test_a_source_rewritten_to_the_same_size_is_still_seen_to_change(
 
 
 def test_a_failed_part_takes_back_only_the_copies_it_placed(env, home, tripwire):
+    """A copy placed by a hard link keeps its temporary name until the part is settled.
+
+    Its inode stays in use, so a file created after the copy is deleted cannot
+    be given its number, as ext4 can give a freed number to the next new file.
+    """
     old = _plant(env, ("client", "token"))
     new = _new_files(home)
+    links, calls = [], []
 
     def meanwhile(index, name, args, kwargs):
+        calls.append((name, args))
         if name == "link" and Path(args[1]) == new["token"]:
+            links.append(os.stat(new["client"]).st_nlink)
             new["client"].unlink()
             new["client"].write_text("another start's copy")
             old["token"].write_text(_TOKEN + " ")
@@ -1287,8 +1301,17 @@ def test_a_failed_part_takes_back_only_the_copies_it_placed(env, home, tripwire)
     _start(env, home)
     tripwire.after = None
 
+    assert links == [2], "the placed copy was not still held by its temporary name"
     assert new["client"].read_text() == "another start's copy"
     assert not new["token"].exists()
+    unlinked = [Path(args[0]) for name, args in calls if name == "unlink"]
+    temps = [i for i, path in enumerate(unlinked) if path.name.startswith(".withings")]
+    assert new["token"] in unlinked and temps, unlinked
+    assert unlinked.index(new["token"]) < min(temps), "a temporary name went before the copies"
+    assert sorted(p.name for p in new["token"].parent.iterdir()) == [
+        ".move.lock",
+        "withings_client.json",
+    ]
 
 
 def test_a_file_reads_the_same_stamp_through_its_descriptor_and_its_path(tmp_path):
@@ -1488,6 +1511,7 @@ def test_a_destination_created_while_the_copy_is_made_is_never_overwritten(
 
     assert new["token"].read_text() == "someone else's"
     assert old["token"].read_text() == _TOKEN and not old["token"].is_symlink()
+    assert _temporary_names(new["token"].parent) == []
 
 
 def test_a_planner_that_misses_an_existing_destination_still_cannot_overwrite_it(
@@ -1596,6 +1620,28 @@ def test_a_copy_made_without_hard_links_is_synced_before_it_counts(env, home, tr
     copies = [i for i, name in enumerate(seen) if name == "copyfileobj"]
     assert len(copies) == 2
     assert all(seen[i + 1] == "fsync" for i in copies)
+
+
+def test_a_copy_made_without_hard_links_gives_up_its_temporary_name_once_placed(
+    env, home, tripwire
+):
+    """That name holds a second copy of the file, which protects nothing."""
+    _plant(env, ("client", "token"))
+    new = _new_files(home)
+    tripwire.errors["link"] = _LINK_UNSUPPORTED
+    beside = []
+
+    def look(index, name, args, kwargs):
+        if name == "mkstemp" and kwargs["prefix"].startswith(f".{new['token'].name}."):
+            beside.append(_temporary_names(new["token"].parent))
+
+    tripwire.after = look
+    _start(env, home)
+    tripwire.after = None
+
+    assert len(beside) == 1
+    assert [n.startswith(f".{new['token'].name}.") for n in beside[0]] == [True], beside
+    assert _complete(new, _PARTS["sign-in"])
 
 
 # Rewrites committed pages, with a cache too small to hold them, and dies with
