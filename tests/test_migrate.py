@@ -1277,6 +1277,36 @@ def test_a_source_rewritten_to_the_same_size_is_still_seen_to_change(
     assert not new["token"].exists()
 
 
+_LATER_ROW = "a fictional row written after the copy " * 200
+
+
+def _write_after_the_copy(old_db, new_db):
+    """A sync from an older release committing once the copy is placed, as a tripwire hook."""
+
+    def write(index, name, args, kwargs):
+        if name == "link" and Path(args[1]) == new_db:
+            conn = sqlite3.connect(old_db)
+            conn.execute("INSERT INTO t VALUES (?)", (_LATER_ROW,))
+            conn.commit()
+            conn.close()
+
+    return write
+
+
+def test_a_database_written_after_its_copy_stays_where_it_is(env, home, tripwire, capture):
+    """The row would otherwise go with the old database, which the move removes."""
+    old = _plant(env, ("db",))
+    new = _new_files(home)
+    tripwire.after = _write_after_the_copy(old["db"], new["db"])
+    _start(env, home)
+    tripwire.after = None
+
+    assert _logged(capture) == [_failure("cache", "checking the database", "MoveAbandoned")]
+    assert _read("db", old["db"]) == [_ROW, _LATER_ROW]
+    assert not new["db"].exists()
+    assert not (new["db"].parent / ".migrated").exists()
+
+
 def test_a_failed_part_takes_back_only_the_copies_it_placed(env, home, tripwire):
     """A copy placed by a hard link keeps its temporary name until the part is settled.
 
