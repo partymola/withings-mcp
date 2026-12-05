@@ -18,6 +18,8 @@ from tests.layouts import fake_env as _env
 from withings_mcp import config
 
 _POSIX = sys.platform != "win32"
+# Everyone's primary group there is `staff`, so a group-writable source is refused.
+_MACOS = sys.platform == "darwin"
 _UID = os.getuid() if _POSIX else None
 skip_non_posix = pytest.mark.skipif(not _POSIX, reason="POSIX ownership, modes and links")
 skip_as_root = pytest.mark.skipif(_POSIX and os.geteuid() == 0, reason="root ignores modes")
@@ -555,7 +557,17 @@ def test_a_tie_is_broken_by_the_path(tmp_path, home):
                 "sign-in": ("refused", "its folder can be written by any user"),
             },
         ),
-        ("folder-writable-by-the-group", {"cache": ("move", None), "sign-in": ("move", None)}),
+        (
+            "folder-writable-by-the-group",
+            {
+                "cache": ("move", None),
+                "sign-in": (
+                    ("refused", "its folder can be written by others in its group")
+                    if _MACOS
+                    else ("move", None)
+                ),
+            },
+        ),
         (
             "token-writable-by-anyone",
             {
@@ -570,7 +582,17 @@ def test_a_tie_is_broken_by_the_path(tmp_path, home):
                 "sign-in": ("refused", "its folder can be written by others in its group"),
             },
         ),
-        ("token-writable-by-the-group", {"cache": ("move", None), "sign-in": ("move", None)}),
+        (
+            "token-writable-by-the-group",
+            {
+                "cache": ("move", None),
+                "sign-in": (
+                    ("refused", "a file there can be written by others in its group")
+                    if _MACOS
+                    else ("move", None)
+                ),
+            },
+        ),
         (
             "token-writable-by-the-group-on-macos",
             {
