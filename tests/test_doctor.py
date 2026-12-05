@@ -1092,8 +1092,9 @@ class TestAPendingMove:
             runner.start()
             runner.join(timeout=30)
         finally:
-            with contextlib.suppress(OSError):
-                os.close(os.open(layout.db_path, os.O_WRONLY | os.O_NONBLOCK))
+            if there == "a-pipe":
+                with contextlib.suppress(OSError):
+                    os.close(os.open(layout.db_path, os.O_WRONLY | os.O_NONBLOCK))
 
         assert not runner.is_alive(), "doctor hung on a pipe at the cache path"
         (finding,) = found
