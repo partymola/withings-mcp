@@ -1165,6 +1165,25 @@ class TestAPendingMove:
         assert not [f for f in findings if f.name.startswith("check_")]
         assert _named(findings, "app config")
 
+    def test_a_planner_that_raises_fails_naming_only_the_error_type(self, pending, monkeypatch):
+        """Every start then moves nothing, and its log line names no path either."""
+
+        def broken():
+            raise PermissionError(13, "denied", "/a/fictional/path")
+
+        monkeypatch.setattr(config, "pending_migration", broken)
+        findings = doctor.run_checks()
+        (found,) = _named(findings, "previous install")
+        assert (found.severity, found.detail, found.fix) == (
+            doctor.FAIL,
+            "Could not look for files a previous install left (PermissionError), so nothing "
+            "it left is moved.",
+            "Check that this user can read the folder the package is installed in and the "
+            "folders above it. If that is not the cause, please report this as a bug.",
+        )
+        assert "/a/fictional/path" not in doctor.format_report(findings)
+        assert doctor.exit_code(findings) == 1
+
 
 _DOCTOR = """
 import sys

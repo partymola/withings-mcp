@@ -111,21 +111,32 @@ def _describe_path_source(variable: str, is_default: bool, fell_back: bool, path
 
 
 _UNPLANNED = object()
-# The plan `run_checks` made for this run, which every check reads.
+# What `_plan` answered for this run, which every check reads.
 _plan_for_run = _UNPLANNED
+
+
+def _plan():
+    """(the pending move or None, None), or (None, the type of what planning raised).
+
+    Only the type: a message could carry a path, and the report is pasted.
+    """
+    try:
+        return config.pending_migration(), None
+    except Exception as e:
+        return None, type(e).__name__
+
+
+def _planned():
+    return _plan_for_run if _plan_for_run is not _UNPLANNED else _plan()
 
 
 def _pending():
     """The move from a previous install the next start would make, or None.
 
-    A planner that fails costs only this report, not the checks that use it.
+    A planner that fails costs the checks that use it nothing: `check_environment`
+    reports the failure once.
     """
-    if _plan_for_run is not _UNPLANNED:
-        return _plan_for_run
-    try:
-        return config.pending_migration()
-    except Exception:
-        return None
+    return _planned()[0]
 
 
 def _will_be_moved_to(path) -> bool:
@@ -193,7 +204,18 @@ def check_environment() -> list[Finding]:
                 f"or set {variables} to where the files should go.",
             )
         )
-    plan = _pending()
+    plan, failed = _planned()
+    if failed:
+        findings.append(
+            Finding(
+                "previous install",
+                FAIL,
+                f"Could not look for files a previous install left ({failed}), so nothing "
+                "it left is moved.",
+                "Check that this user can read the folder the package is installed in and "
+                "the folders above it. If that is not the cause, please report this as a bug.",
+            )
+        )
     for part in plan.parts if plan is not None else ():
         findings.extend(_describe_part(part))
     return findings
@@ -786,7 +808,7 @@ def check_auth_prerequisites() -> list[Finding]:
 
 def run_checks() -> list[Finding]:
     global _plan_for_run
-    _plan_for_run = _pending()
+    _plan_for_run = _plan()
     findings = []
     try:
         for check in (
