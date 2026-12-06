@@ -116,6 +116,8 @@ An installed package (pip, pipx, `uv tool`, uvx) uses the same two paths on Linu
 
 Older releases kept these files inside the Python environment. If that environment still exists after upgrading, the first start of the server, `auth` or `sync` moves the sign-in and the cache. Each one moves on its own. `withings-mcp doctor` shows which paths are in use and any move still to come.
 
+A cache may already exist at the new path, as release 0.12.0 could start one before the old cache moved. Then the next start merges the old cache into it. Readings only the old cache holds are added, and the next sync fetches the days missing from both. The old cache comes from one environment only. A cache in another uv environment is neither merged nor listed. Nor is a cache that 0.12.0 already recorded as dealt with. If the old cache cannot be merged, `withings-mcp doctor` names it, says why, and says what to do.
+
 Each path is checked at every start. A path falls back when the home folder cannot take it. On Linux and macOS it also falls back when its folder exists and you cannot write to it. That start keeps the path inside the Python environment instead, and logs a line saying so. Under uvx that is the new version's environment in the uv cache, which a cache clean deletes.
 
 Where the filesystem can lock files, one start moves them at a time. Another start at the same moment, such as a second MCP client, leaves them to it.

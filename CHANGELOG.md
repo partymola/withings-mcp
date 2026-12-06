@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- After upgrading to 0.12.0, a new cache could start before your old one moved. The old cache was then left behind. The next start now merges it into the new one. The next sync then fetches the days missing from both. The old cache comes from one environment only. A cache in another uv environment is not merged. Nor is a cache that 0.12.0 already recorded as dealt with.
+- `withings-mcp doctor` names an old cache the server cannot merge. It says why and what to do. It no longer suggests deleting either cache.
+- `withings-mcp doctor` reports a failure when a start tried to bring the old cache across and could not. It also fails when it cannot look for a previous install's files.
+
 ## [0.12.0] - 2026-12-05
 
 ### Fixed
