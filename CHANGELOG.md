@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - When a client connects, the server now tells it which version it is.
+- `withings_get_sleep(detail=True)` covers 7 days at most, counting the end date, as its description says. A longer range keeps its newest 7 days.
 
 ## [0.12.1] - 2026-12-06
 

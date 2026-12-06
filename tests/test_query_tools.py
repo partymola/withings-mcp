@@ -14,6 +14,7 @@ import asyncio
 import json
 import os
 import time
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -466,30 +467,43 @@ class TestGetSleep:
             out = _payload(sleep_tools.withings_get_sleep(detail=True))
         assert [p["state"] for p in out["phases"]] == ["awake", "unspecified", "state_99"]
 
-    def test_detail_clamps_range_to_seven_days(self):
-        # A 30-day request must be clamped to start .. start+7 (end-exclusive +1 day);
-        # unclamped it would span 31 days, so 8*86400 proves the clamp fired.
-        start_ts = 1735689600  # 2025-01-01 00:00 UTC
+    def test_detail_keeps_the_newest_seven_days_of_a_longer_range(self):
+        # Both ends count, so 25 to 31 January is seven days, sent with an
+        # exclusive end of 1 February.
+        jan_1 = 1735689600  # 2025-01-01 00:00 UTC
         resp = {"series": []}
         with patch.object(sleep_tools.api, "post", return_value=resp) as post:
             _run(sleep_tools.withings_get_sleep("2025-01-01", "2025-01-31", detail=True))
         params = post.call_args.args[1]
-        assert params["startdate"] == start_ts  # start is never moved
-        assert params["enddate"] == start_ts + 8 * 86400  # clamped end + 1 exclusive day
+        assert params["startdate"] == jan_1 + 24 * 86400
+        assert params["enddate"] == jan_1 + 31 * 86400  # the end is never moved
 
     def test_detail_clamp_boundary_at_eight_days(self):
-        # Exactly 8 days apart trips the `> 7` guard; a 7-day span would not.
-        start_ts = 1735689600  # 2025-01-01
+        # 1 to 8 January is eight days, one more than the limit.
+        jan_1 = 1735689600
         with patch.object(sleep_tools.api, "post", return_value={"series": []}) as post:
-            _run(sleep_tools.withings_get_sleep("2025-01-01", "2025-01-09", detail=True))
-        assert post.call_args.args[1]["enddate"] == start_ts + 8 * 86400  # clamped from 9
+            _run(sleep_tools.withings_get_sleep("2025-01-01", "2025-01-08", detail=True))
+        assert post.call_args.args[1]["startdate"] == jan_1 + 86400  # starts on the 2nd
 
-    def test_detail_within_seven_days_is_not_clamped(self):
-        start_ts = 1735689600  # 2025-01-01
+    def test_detail_within_seven_days_is_not_changed(self):
+        jan_1 = 1735689600
         with patch.object(sleep_tools.api, "post", return_value={"series": []}) as post:
             _run(sleep_tools.withings_get_sleep("2025-01-01", "2025-01-06", detail=True))
-        # 5-day span stays 5 days + 1 exclusive day; the clamp does not shrink it.
-        assert post.call_args.args[1]["enddate"] == start_ts + 6 * 86400
+        params = post.call_args.args[1]
+        assert params["startdate"] == jan_1
+        assert params["enddate"] == jan_1 + 6 * 86400
+
+    @pytest.mark.parametrize("start", [None, "7d"], ids=["default", "7d"])
+    def test_detail_over_the_last_week_ends_with_today(self, start):
+        today = date.today()  # the tool's own "today", which is local
+        with patch.object(sleep_tools.api, "post", return_value={"series": []}) as post:
+            _run(sleep_tools.withings_get_sleep(start, detail=True))
+        params = post.call_args.args[1]
+        midnight_after = datetime.combine(
+            today + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc
+        )
+        assert params["enddate"] == int(midnight_after.timestamp())
+        assert params["enddate"] - params["startdate"] == 7 * 86400
 
     def test_detail_empty_returns_message_without_hint(self):
         with patch.object(sleep_tools.api, "post", return_value={"series": []}):

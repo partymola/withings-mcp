@@ -123,7 +123,8 @@ async def withings_get_sleep(
 
     Detail mode (detail=True): minute-by-minute sleep phases (awake,
     light, deep, REM) with HR and respiratory rate. Always fetched live.
-    Maximum 7 days per request (Withings API limit).
+    Maximum 7 days per request (Withings API limit); a longer range keeps
+    its newest 7 days.
 
     Args:
         start_date: Start date as "YYYY-MM-DD", "YYYY-MM", or "7d".
@@ -143,9 +144,9 @@ async def withings_get_sleep(
     start, end = parse_date(start_date, end_date, default_days=default_days)
 
     if detail:
-        # Enforce 7-day API limit
-        if (end - start).days > 7:
-            end = start + timedelta(days=7)
+        # Withings takes 7 days at most. Both ends count, so keep the newest 7.
+        if (end - start).days > 6:
+            start = end - timedelta(days=6)
 
         phases = await anyio.to_thread.run_sync(lambda: _fetch_detail_live(start, end))
         if not phases:
