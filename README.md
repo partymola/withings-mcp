@@ -38,6 +38,7 @@ The cache-backed query tools auto-sync when their data is stale, and accept `liv
 - Python 3.13+ (tested on 3.13, 3.14 and 3.15, on Linux, macOS and Windows, in CI)
 - [uv](https://docs.astral.sh/uv/) (recommended) or pip
 - A Withings developer account and registered application
+- A Withings account created before 12 October 2026, or an active Withings+ membership. Accounts created since then need it to share data with apps on Withings' free API plan. An app you register yourself is on that plan ([Withings API plans](https://developer.withings.com/developer-guide/v3/withings-solutions/withings-api-plans)).
 
 ## Installation
 
