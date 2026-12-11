@@ -33,12 +33,14 @@ MCP server for the [Withings Health API](https://developer.withings.com/) with O
 
 The cache-backed query tools auto-sync when their data is stale, and accept `live=True` to bypass the cache and fetch straight from the Withings API. `withings_get_heart` and `withings_get_devices` are always live. `withings_get_sleep(detail=True)` returns minute-by-minute sleep phases (live, up to 7 days per request).
 
+Withings lists ECG, AFib and automatic SpO2 readings under its Advanced Biomarkers plan only. Its data page marks some sleep and body metrics the same way, such as sleep score and visceral fat. An app on the free plan may not receive them ([Available Health Data](https://developer.withings.com/developer-guide/v3/data-api/all-available-health-data/)).
+
 ## Prerequisites
 
 - Python 3.13+ (tested on 3.13, 3.14 and 3.15, on Linux, macOS and Windows, in CI)
 - [uv](https://docs.astral.sh/uv/) (recommended) or pip
 - A Withings developer account and registered application
-- A Withings account created before 12 October 2026, or an active Withings+ membership. Accounts created since then need it to share data with apps on Withings' free API plan. An app you register yourself is on that plan ([Withings API plans](https://developer.withings.com/developer-guide/v3/withings-solutions/withings-api-plans)).
+- A Withings account created before 12 October 2026, or an active Withings+ membership. Accounts created since then need it to share data with apps on Withings' free API plan. An app you register yourself is on that plan ([Withings API plans](https://developer.withings.com/developer-guide/v3/withings-solutions/withings-api-plans/)).
 
 ## Installation
 
