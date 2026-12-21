@@ -16,7 +16,6 @@ import logging
 import os
 import socket
 import sys
-import threading
 import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
@@ -1541,33 +1540,31 @@ class TestTheTokenFileIsNeverExposed:
         assert list(tmp_path.iterdir()) == []
 
     @pytest.mark.skipif(sys.platform != "win32", reason="the sharing rule retried is Windows'")
-    def test_a_save_waits_out_a_reader_holding_the_file_open(self, tmp_path):
+    def test_a_save_retries_past_a_reader_holding_the_file_open(self, tmp_path):
         """The real refusal, not a stand-in for it: a reader holds the file
-        while the save runs, and lets go within the retries."""
+        until the first replace is refused, then lets go."""
         refused = []
         real_replace = os.replace
+        target = tmp_path / "withings_tokens.json"
+        target.write_text('{"refresh_token": "old"}')
+        reader = open(target)
 
         def watch(src, dst):
             try:
                 return real_replace(src, dst)
             except PermissionError:
                 refused.append(src)
+                reader.close()
                 raise
 
-        target = tmp_path / "withings_tokens.json"
-        target.write_text('{"refresh_token": "old"}')
-        reader = open(target)
-        timer = threading.Timer(0.1, reader.close)
-        timer.start()
         try:
             with patch.object(auth.os, "replace", watch):
                 auth._save_json(target, {"refresh_token": "new"})
         finally:
-            timer.join()
             reader.close()
         assert json.loads(target.read_text()) == {"refresh_token": "new"}
         # Without a refusal this proves nothing about the retry.
-        assert refused, "Windows replaced a file another process had open"
+        assert refused, "Windows replaced a file a reader had open"
 
     def test_the_last_write_wins_intact(self, tmp_path):
         """Not an atomicity test: a single-threaded run cannot observe the gap.
