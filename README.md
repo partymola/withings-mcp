@@ -16,7 +16,7 @@ MCP server for the [Withings Health API](https://developer.withings.com/) with O
 - Broad Withings coverage: 17 body-composition metrics plus sleep, daily activity, workouts, and ECG/AFib
 - Automatic OAuth token refresh (access tokens: 3h, refresh tokens: 1 year)
 - Zero dependencies beyond `mcp` (HTTP via stdlib)
-- Python 3.13+ (tested in CI on 3.13, 3.14 and 3.15 on Linux and Windows, and on 3.15 on macOS)
+- Python 3.13+ (tested in CI on 3.13, 3.14 and 3.15 on Linux and Windows, and on 3.15 on Intel macOS)
 
 ## Tools
 
@@ -37,7 +37,7 @@ Withings lists ECG, AFib and automatic SpO2 readings under its Advanced Biomarke
 
 ## Prerequisites
 
-- Python 3.13+ (tested in CI on 3.13, 3.14 and 3.15 on Linux and Windows, and on 3.15 on macOS)
+- Python 3.13+ (tested in CI on 3.13, 3.14 and 3.15 on Linux and Windows, and on 3.15 on Intel macOS)
 - [uv](https://docs.astral.sh/uv/) (recommended) or pip
 - A Withings developer account and registered application
 - A Withings account created before 12 October 2026, or an active Withings+ membership. Accounts created since then need it to share data with apps on Withings' free API plan. An app you register yourself is on that plan ([Withings API plans](https://developer.withings.com/developer-guide/v3/withings-solutions/withings-api-plans/)).
