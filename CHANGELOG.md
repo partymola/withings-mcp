@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `withings-mcp doctor` stays fast on a cache with a long sync history. It slowed down with every sync. What it reports is unchanged.
 - When a client connects, the server now tells it which version it is.
 - `withings_get_sleep(detail=True)` covers 7 days at most, counting the end date, as its description says. A longer range keeps its newest 7 days.
 

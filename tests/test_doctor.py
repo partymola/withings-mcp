@@ -915,13 +915,67 @@ class TestSyncLogAcrossTypes:
         """One data type cannot mask another's failure.
 
         With a single type the per-type maximum and the global maximum are the
-        same row, so a correlated subquery and an uncorrelated one agree.
+        same row, so only two types tell them apart.
         """
         _, db_path = setup
         self._log(db_path, [("body", "error"), ("activity", "ok")])
         findings = doctor.check_sync_health()
         assert _severities(findings, "sync log") != {doctor.OK}
         assert "body" in _named(findings, "sync log")[0].detail
+
+    def _log_at(self, db_path, rows):
+        conn = db.get_db(db_path)
+        conn.executemany(
+            "INSERT INTO sync_log (synced_at, data_type, status) VALUES (?, ?, ?)", rows
+        )
+        conn.commit()
+        conn.close()
+
+    def test_an_old_failure_sharing_another_types_newest_time_is_not_reported(self, setup):
+        """Each type is judged on its own newest row, not on any type's."""
+        _, db_path = setup
+        self._log_at(
+            db_path,
+            [
+                ("2026-03-01T00:00:00+00:00", "body", "error"),
+                ("2026-03-01T00:00:00+00:00", "activity", "ok"),
+                ("2026-03-02T00:00:00+00:00", "body", "ok"),
+            ],
+        )
+        assert _severities(doctor.check_sync_health(), "sync log") == {doctor.OK}
+
+    @pytest.mark.parametrize("statuses", [("ok", "error"), ("error", "ok")])
+    def test_a_failure_tied_for_newest_is_reported(self, setup, statuses):
+        _, db_path = setup
+        self._log_at(db_path, [("2026-03-01T00:00:00+00:00", "body", s) for s in statuses])
+        assert _severities(doctor.check_sync_health(), "sync log") == {doctor.WARN}
+
+    def test_the_log_is_not_rescanned_for_every_row(self, setup, monkeypatch):
+        """The log grows with every sync, so the check's cost must not grow with its square.
+
+        SQLite's own work is capped rather than timed, so a slow machine cannot
+        fail this. Past the cap the query is interrupted and nothing is reported.
+        """
+        _, db_path = setup
+        row_count = 3000
+        self._log_at(
+            db_path,
+            [
+                (f"2026-03-01T00:00:00.{i:06d}+00:00", ("body", "activity")[i % 2], "ok")
+                for i in range(row_count)
+            ],
+        )
+        real_open = doctor._open_db_readonly
+
+        @contextlib.contextmanager
+        def open_with_capped_work(path):
+            with real_open(path) as conn:
+                # Interrupts at the first call, after this many SQLite instructions.
+                conn.set_progress_handler(lambda: 1, row_count * 200)
+                yield conn
+
+        monkeypatch.setattr(doctor, "_open_db_readonly", open_with_capped_work)
+        assert _severities(doctor.check_sync_health(), "sync log") == {doctor.OK}
 
 
 class TestIntegrityCheck:
