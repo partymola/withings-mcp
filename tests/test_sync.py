@@ -1,5 +1,6 @@
 """What a sync asks Withings for, and when it writes what came back."""
 
+import asyncio
 import contextlib
 import sqlite3
 import time
@@ -14,7 +15,8 @@ from tests.fixtures import (
     fake_workout,
     local_noon,
 )
-from withings_mcp import api, db
+from withings_mcp import api, db, helpers
+from withings_mcp.errors import InvalidDateError
 from withings_mcp.tools import sync_tools
 
 
@@ -145,6 +147,55 @@ class TestAnIncrementalSyncReachesBackPastTheLast:
         with contextlib.closing(sqlite3.connect(cache)) as conn:
             rows = conn.execute("SELECT date, steps FROM activities ORDER BY date").fetchall()
         assert rows == [("2026-03-08", 9000), ("2026-03-09", 5000)]
+
+
+class TestHowFarBackDaysReaches:
+    @pytest.mark.parametrize(
+        ("days", "start"),
+        [(None, "2026-02-23"), (5, "2026-02-23"), (365, "2025-03-12")],
+        ids=["not-given", "inside-the-overlap", "further-back"],
+    )
+    def test_after_a_sync_it_only_ever_reaches_further(
+        self, cache, monkeypatch, ranges, days, start
+    ):
+        _log(cache, local_noon("2026-03-09"))
+        _today_is(monkeypatch, 2026, 3, 12)
+        sync_tools.run_sync(["activity"], days)
+        assert ranges == [(start, "2026-03-12")]
+
+    @pytest.mark.parametrize(
+        ("days", "start"),
+        [(None, "2026-02-10"), (1, "2026-03-11"), (365, "2025-03-12")],
+        ids=["not-given", "shortest", "longer"],
+    )
+    def test_on_a_first_sync_it_is_the_whole_range(self, cache, monkeypatch, ranges, days, start):
+        _today_is(monkeypatch, 2026, 3, 12)
+        sync_tools.run_sync(["activity"], days)
+        assert ranges == [(start, "2026-03-12")]
+
+    def test_the_tool_passes_it_on_and_defaults_to_none(self, cache, monkeypatch, ranges):
+        """A default that named a count would make every later sync reach that far."""
+        monkeypatch.setattr(helpers, "WITHINGS_CLIENT_PATH", cache)
+        monkeypatch.setattr(helpers, "WITHINGS_TOKENS_PATH", cache)
+        _log(cache, local_noon("2026-03-09"))
+        _today_is(monkeypatch, 2026, 3, 12)
+        asyncio.run(sync_tools.withings_sync("activity", days=365))
+        with contextlib.closing(sqlite3.connect(cache)) as conn:
+            conn.execute("DELETE FROM sync_log WHERE id > 1")
+            conn.commit()
+        asyncio.run(sync_tools.withings_sync("activity"))
+        assert [start for start, _ in ranges] == ["2025-03-12", "2026-02-23"]
+
+    @pytest.mark.parametrize("days", [0, -5, 10**6, 10**12])
+    def test_a_count_that_names_no_past_day_is_refused_and_leaves_nothing(
+        self, cache, ranges, days
+    ):
+        """Logged as a sync, it would be the first one, and the next would start from it."""
+        with pytest.raises(InvalidDateError, match=f"days={days} "):
+            sync_tools.run_sync(["activity"], days)
+        assert ranges == []
+        with contextlib.closing(sqlite3.connect(cache)) as conn:
+            assert conn.execute("SELECT * FROM sync_log").fetchall() == []
 
 
 class TestTheDailySyncCountsTheMachinesOwnDays:

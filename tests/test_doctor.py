@@ -100,8 +100,7 @@ def _advice(findings):
 
 
 # The way out for a cache in use that cannot be used, with no previous install's
-# cache to come. The sync comes before the clients start: their first read syncs
-# the default span, and `--days` reaches back on a type's first sync only.
+# cache to come.
 _SET_ASIDE = (
     "Quit every MCP client, and move {} out of its folder. Then run `withings-mcp sync "
     "--days N` to fetch N days of history, and start them again. Whatever the cache you moved "
@@ -379,10 +378,9 @@ class TestSchemaDrift:
         conn.close()
         (found,) = _named(doctor.check_database(), "schema")
         assert found.severity == doctor.WARN
-        # Once a type has synced, a sync starts from its last success.
         assert found.detail == (
             "1 table(s) absent: workouts. They are recreated empty on the next open, and a "
-            "sync only fetches from each type's last success."
+            "sync without --days fetches only recent days again."
         )
         assert found.fix == _SET_ASIDE.format(db_path)
 
@@ -668,7 +666,7 @@ class TestSyncLog:
         assert _severities(doctor.check_sync_health(), "sync log") == {doctor.OK}
 
     def test_auth_failure_fails(self, setup):
-        """Plain `sync`: once a type has synced, a sync starts from its last success."""
+        """Plain `sync`: it starts before the type's last success, so it covers the failure."""
         _, db_path = setup
         self._log(db_path, [("activity", "auth_error", None)])
         (found,) = _named(doctor.check_sync_health(), "sync log")
@@ -1185,7 +1183,7 @@ class TestAPendingMove:
         assert found.severity == doctor.FAIL
         assert str(old) in found.detail and "a start has already tried" in found.detail
         if status == "merge":
-            # The cache in use has synced, so `--days` would reach back no further.
+            # The old cache arrives whole, so there is nothing to fetch.
             assert (
                 f"quit every MCP client, and move {config.DB_PATH} out of its folder. Start "
                 "them again, and the next start brings the old cache there whole." in found.fix
@@ -1459,8 +1457,6 @@ class TestAPendingMove:
             monkeypatch.setattr(doctor, "_open_db_readonly", damaged)
         (found,) = _named(doctor.check_database(), "database")
         assert found.severity == doctor.FAIL
-        # The sync comes before the clients start: their first read syncs 30 days,
-        # and `--days` reaches back only on a type's first sync.
         assert found.fix == _SET_ASIDE.format(db_path)
 
     @pytest.mark.parametrize(

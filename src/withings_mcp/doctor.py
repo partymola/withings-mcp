@@ -221,8 +221,6 @@ def check_environment() -> list[Finding]:
     return findings
 
 
-# Said only where the next sync is a type's first: `--days` reaches back on that
-# sync alone, and every later one starts from the last that succeeded.
 _FETCH_HISTORY = "run `withings-mcp sync --days N` to fetch N days of history"
 
 
@@ -284,8 +282,6 @@ def _set_aside(path):
     arriving = ("move", "merge", "waiting")
     if plan is not None and any(p.name == "cache" and p.status in arriving for p in plan.parts):
         return f"{steps} Start them again, and the next start brings the old cache there whole."
-    # Before the clients start, as their first read syncs the default span and
-    # `--days` reaches back on a type's first sync only.
     return (
         f"{steps} Then {_FETCH_HISTORY}, and start them again. Whatever the cache you moved "
         "holds stays in that file. Or restore the database from a backup."
@@ -378,7 +374,6 @@ def _describe_part(part) -> list[Finding]:
         old = part.moves[0][1]
         if part.status == "merge":
             detail = "merged into this one"
-            # The cache in use has synced, so `--days` would reach back no further.
             way_out = (
                 f"quit every MCP client, and move {config.DB_PATH} out of its folder. Start "
                 "them again, and the next start brings the old cache there whole. Whatever "
@@ -738,7 +733,7 @@ def _check_schema(conn: sqlite3.Connection, path: Path) -> list[Finding]:
 
     A whole missing table is recreated by get_db()'s `CREATE TABLE IF NOT
     EXISTS`, but empty: its type's sync log keeps its last success, and a sync
-    starts from there, so the history it held is not fetched again. A missing
+    without `--days` starts near there, so older history stays missing. A missing
     column has no recovery at all: this server has no migration step, so the
     column stays missing and its inserts keep failing. Either way the way out is
     to move the cache aside. Where a previous install's cache waits on this one,
@@ -779,7 +774,7 @@ def _check_schema(conn: sqlite3.Connection, path: Path) -> list[Finding]:
                 "schema",
                 WARN,
                 f"{len(absent)} table(s) absent: {', '.join(absent)}. They are recreated "
-                "empty on the next open, and a sync only fetches from each type's last success.",
+                "empty on the next open, and a sync without --days fetches only recent days again.",
                 fix,
             )
         )
@@ -910,8 +905,7 @@ def check_sync_health() -> list[Finding]:
             FAIL if auth else WARN,
             f"Last sync failed for: {types} ({'auth' if auth else 'error'}, most recent "
             f"{max(r['synced_at'] for r in failing)}).{replaced}",
-            # A sync starts from each type's last success, so `--days` changes
-            # nothing once a type has one.
+            # Plain, as a sync starts before each type's last success.
             "Run `withings-mcp auth` if this is an auth failure, then `withings-mcp sync`.",
         )
     ]

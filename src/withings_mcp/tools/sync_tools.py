@@ -11,6 +11,7 @@ from ..config import (
     WITHINGS_MEASURE_V2_URL,
     WITHINGS_SLEEP_V2_URL,
 )
+from ..errors import InvalidDateError
 from ..helpers import (
     MEASURE_TYPES,
     format_response,
@@ -29,6 +30,7 @@ _BODY_MEASTYPES = ",".join(str(k) for k in MEASURE_TYPES.keys())
 # Withings selects by the day a thing was measured, and a device can upload it
 # days later, so a sync asks again for the days before the last one.
 _OVERLAP = timedelta(days=14)
+_FIRST_SYNC = timedelta(days=30)
 
 
 def _local_day(synced_at: str) -> date:
@@ -36,37 +38,50 @@ def _local_day(synced_at: str) -> date:
     return datetime.fromisoformat(synced_at).astimezone().date()
 
 
-def run_sync(types: list[str], days: int = 30) -> dict:
+def _days_before(today: date, days: int) -> date:
+    try:
+        if days > 0:
+            return today - timedelta(days=days)
+    except OverflowError:
+        pass
+    raise InvalidDateError(
+        f"days={days} cannot be synced. Use a count of at least 1 that stays within the calendar."
+    )
+
+
+def run_sync(types: list[str], days: int | None = None) -> dict:
     """Sync one or more data types from the Withings API to the local cache.
 
     Args:
         types: List of data types to sync. Valid values: "body", "sleep",
             "activity", "workouts".
-        days: Days of history to fetch on first sync (default: 30).
-            Subsequent syncs start 14 days before the last successful one.
+        days: Days of history to fetch (default: 30) on a type's first sync.
+            Later syncs start 14 days before the last successful one, or
+            `days` back where that is given and earlier.
 
     Returns a dict mapping each data type to its sync result.
     """
+    today = date.today()
+    asked = None if days is None else _days_before(today, days)
     conn = db.get_db()
     try:
-        return _run_sync(conn, types, days)
+        return _run_sync(conn, types, today, asked)
     finally:
         # Closed in a finally so an exception the handlers below do not classify
         # cannot leak the connection.
         conn.close()
 
 
-def _run_sync(conn, types: list[str], days: int) -> dict:
+def _run_sync(conn, types: list[str], today: date, asked: date | None) -> dict:
     results = {}
-    today = date.today()
 
     for dtype in types:
         try:
             last = db.get_last_sync(conn, dtype)
             backfill = db.get_backfill(conn, dtype)
             starts = [min(today, _local_day(t)) - _OVERLAP for t in (last, backfill) if t]
-            if not last:
-                starts.append(today - timedelta(days=days))
+            if asked or not last:
+                starts.append(asked or today - _FIRST_SYNC)
             start_date = min(starts)
 
             end_date = today
@@ -388,7 +403,7 @@ def _sync_workouts(conn, start_ymd: str, end_ymd: str) -> int:
 @require_auth
 async def withings_sync(
     data_types: str = "all",
-    days: int = 30,
+    days: int | None = None,
 ) -> str:
     """Sync Withings health data to the local cache.
 
@@ -397,14 +412,17 @@ async def withings_sync(
 
     Syncs incrementally: starts 14 days before the last sync, so data a
     device uploads up to two weeks late is still cached.
-    First sync fetches the specified number of days of history.
+    First sync fetches 30 days of history. Pass days to reach further
+    back, on that sync or any later one.
 
     Args:
         data_types: What to sync. Options: "all", "body", "sleep",
             "activity", "workouts". Comma-separated for multiple,
             e.g. "body,sleep". Default: "all".
-        days: Days of history for first sync (default: 30). Ignored
-            on subsequent syncs (uses last sync timestamp).
+        days: Days of history to fetch, at least 1, e.g. 365 for a year.
+            Once a type has synced, a count reaching no further back than
+            the usual start changes nothing. Default: 30 on a first sync,
+            the usual start on later ones.
 
     Returns summary of records synced per data type.
     Not for querying data - use withings_get_body, withings_get_sleep,

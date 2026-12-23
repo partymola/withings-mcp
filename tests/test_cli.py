@@ -57,7 +57,7 @@ def test_auth_subcommand_runs_setup_auth():
     setup_auth.assert_called_once_with()
 
 
-def test_sync_subcommand_defaults_to_all_types_30_days():
+def test_sync_subcommand_defaults_to_all_types_and_no_days():
     run_sync = Mock(return_value={})
     with (
         patch("sys.argv", ["withings-mcp", "sync"]),
@@ -65,7 +65,7 @@ def test_sync_subcommand_defaults_to_all_types_30_days():
     ):
         main.main()
 
-    run_sync.assert_called_once_with(["body", "sleep", "activity", "workouts"], 30)
+    run_sync.assert_called_once_with(["body", "sleep", "activity", "workouts"], None)
 
 
 def test_sync_subcommand_all_expands_to_four_types():
@@ -76,7 +76,7 @@ def test_sync_subcommand_all_expands_to_four_types():
     ):
         main.main()
 
-    run_sync.assert_called_once_with(["body", "sleep", "activity", "workouts"], 30)
+    run_sync.assert_called_once_with(["body", "sleep", "activity", "workouts"], None)
 
 
 def test_sync_subcommand_accepts_type_subset():
@@ -87,7 +87,7 @@ def test_sync_subcommand_accepts_type_subset():
     ):
         main.main()
 
-    run_sync.assert_called_once_with(["body", "sleep"], 30)
+    run_sync.assert_called_once_with(["body", "sleep"], None)
 
 
 def test_sync_subcommand_days_flag_controls_history():
@@ -99,6 +99,18 @@ def test_sync_subcommand_days_flag_controls_history():
         main.main()
 
     run_sync.assert_called_once_with(["body", "sleep", "activity", "workouts"], 7)
+
+
+def test_sync_subcommand_refuses_days_below_one_as_a_usage_error(capsys):
+    with (
+        patch("sys.argv", ["withings-mcp", "sync", "--days", "0"]),
+        patch.object(main.sync_tools.db, "get_db", side_effect=AssertionError("opened the cache")),
+        pytest.raises(SystemExit) as exc_info,
+    ):
+        main.main()
+
+    assert exc_info.value.code == 2
+    assert "days=0 " in capsys.readouterr().err
 
 
 def test_sync_subcommand_does_not_start_server():

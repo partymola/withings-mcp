@@ -91,9 +91,9 @@ If anything does not work - no data where you expect it, a sync that stops happe
 You can also sync from the command line without an MCP client:
 
 ```bash
-.venv/bin/withings-mcp sync                      # all data types, last 30 days
+.venv/bin/withings-mcp sync                      # all data types (30 days on a first sync)
 .venv/bin/withings-mcp sync --types body,sleep   # a subset
-.venv/bin/withings-mcp sync --days 90            # deeper history on first sync
+.venv/bin/withings-mcp sync --days 90            # deeper history, at any time
 ```
 
 ## CLI

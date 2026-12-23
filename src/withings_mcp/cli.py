@@ -21,6 +21,7 @@ logging.basicConfig(
 )
 
 from withings_mcp import migrate  # noqa: E402
+from withings_mcp.errors import InvalidDateError  # noqa: E402
 
 # Import MCP instance and register all tools
 from withings_mcp.mcp_instance import mcp  # noqa: E402
@@ -67,7 +68,10 @@ def main():
     sync_parser = subparsers.add_parser("sync", help="Sync Withings data to local SQLite cache")
     _add_version_argument(sync_parser)
     sync_parser.add_argument(
-        "--days", type=int, default=30, help="Days of history for first sync (default: 30)"
+        "--days",
+        type=int,
+        help="Days of history to fetch (default: 30 on a first sync, then from 14 days "
+        "before the last successful one)",
     )
     sync_parser.add_argument(
         "--types",
@@ -95,7 +99,10 @@ def main():
             types = ["body", "sleep", "activity", "workouts"]
 
         print(f"Syncing: {', '.join(types)}")
-        results = sync_tools.run_sync(types, args.days)
+        try:
+            results = sync_tools.run_sync(types, args.days)
+        except InvalidDateError as e:
+            sync_parser.error(str(e))
         for dtype, result in results.items():
             status = result.get("status", "?")
             if status == "ok":
