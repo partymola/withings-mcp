@@ -121,25 +121,37 @@ def get_db(db_path: Path | str | None = None) -> sqlite3.Connection:
     return conn
 
 
+def _keeping(key: str, row: dict, stored: str = "{0}") -> str:
+    """Update the row already under this key, keeping each value the new one lacks."""
+    values = (f"{c} = COALESCE(excluded.{c}, {stored.format(c)})" for c in row)
+    return f" ON CONFLICT({key}) DO UPDATE SET {', '.join(values)}"
+
+
 def save_body_measurement(conn: sqlite3.Connection, row: dict):
-    """Insert or replace a body measurement row."""
+    """Insert a body measurement row, or update the one with its group id."""
     conn.execute(
-        """INSERT OR REPLACE INTO body_measurements
+        """INSERT INTO body_measurements
         (date, measured_at, grpid, weight_kg, fat_pct, fat_mass_kg, lean_mass_kg,
          muscle_mass_kg, hydration_kg, bone_mass_kg, heart_rate, systolic_bp,
          diastolic_bp, spo2_pct, temperature_c, visceral_fat_index, basal_metabolic_rate)
         VALUES (:date, :measured_at, :grpid, :weight_kg, :fat_pct, :fat_mass_kg,
                 :lean_mass_kg, :muscle_mass_kg, :hydration_kg, :bone_mass_kg,
                 :heart_rate, :systolic_bp, :diastolic_bp, :spo2_pct, :temperature_c,
-                :visceral_fat_index, :basal_metabolic_rate)""",
+                :visceral_fat_index, :basal_metabolic_rate)"""
+        + _keeping("grpid", row),
         row,
     )
 
 
 def save_sleep_summary(conn: sqlite3.Connection, row: dict):
-    """Insert or replace a sleep summary row."""
+    """Insert a sleep summary row, or update the one for its date and source.
+
+    Two sleeps can share both, such as a night and a nap, so only the same
+    sleep, by its start, keeps a stored value.
+    """
+    same_sleep = "CASE WHEN startdate IS excluded.startdate THEN {0} END"
     conn.execute(
-        """INSERT OR REPLACE INTO sleep_summaries
+        """INSERT INTO sleep_summaries
         (date, startdate, enddate, total_sleep_sec, deep_sleep_sec, light_sleep_sec,
          rem_sleep_sec, awake_sec, wakeup_count, hr_average, hr_min, hr_max,
          rr_average, rr_min, rr_max, sleep_score, snoring_sec,
@@ -147,22 +159,24 @@ def save_sleep_summary(conn: sqlite3.Connection, row: dict):
         VALUES (:date, :startdate, :enddate, :total_sleep_sec, :deep_sleep_sec,
                 :light_sleep_sec, :rem_sleep_sec, :awake_sec, :wakeup_count,
                 :hr_average, :hr_min, :hr_max, :rr_average, :rr_min, :rr_max,
-                :sleep_score, :snoring_sec, :apnea_hypopnea_index, :device_model)""",
+                :sleep_score, :snoring_sec, :apnea_hypopnea_index, :device_model)"""
+        + _keeping("date, device_model", row, same_sleep),
         row,
     )
 
 
 def save_activity(conn: sqlite3.Connection, row: dict):
-    """Insert or replace a daily activity row."""
+    """Insert a daily activity row, or update the one for its date."""
     conn.execute(
-        """INSERT OR REPLACE INTO activities
+        """INSERT INTO activities
         (date, steps, distance_m, active_calories, total_calories,
          soft_sec, moderate_sec, intense_sec, hr_average, hr_min, hr_max,
          hr_zone_0_sec, hr_zone_1_sec, hr_zone_2_sec, hr_zone_3_sec)
         VALUES (:date, :steps, :distance_m, :active_calories, :total_calories,
                 :soft_sec, :moderate_sec, :intense_sec, :hr_average, :hr_min,
                 :hr_max, :hr_zone_0_sec, :hr_zone_1_sec, :hr_zone_2_sec,
-                :hr_zone_3_sec)""",
+                :hr_zone_3_sec)"""
+        + _keeping("date", row),
         row,
     )
 

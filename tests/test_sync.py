@@ -149,6 +149,64 @@ class TestAnIncrementalSyncReachesBackPastTheLast:
         assert rows == [("2026-03-08", 9000), ("2026-03-09", 5000)]
 
 
+class TestAValueWithingsNoLongerSends:
+    """A plan that lapses can withdraw a value from days the cache already holds."""
+
+    def _answer(self, dtype, value):
+        """One record of each type, its sample measurement given, zero or left out."""
+        if dtype == "body":
+            return {"measuregrps": [fake_measure_group(fat_pct=value)]}
+        if dtype == "sleep":
+            return {"series": [fake_sleep_summary(sleep_score=value)]}
+        return {"activities": [fake_activity(active_calories=value)]}
+
+    _COLUMN = {
+        "body": "fat_pct, weight_kg FROM body_measurements",
+        "sleep": "sleep_score, total_sleep_sec FROM sleep_summaries",
+        "activity": "active_calories, steps FROM activities",
+    }
+
+    def _sync(self, cache, monkeypatch, dtype, answer):
+        monkeypatch.setattr(api, "post", lambda url, params: answer)
+        assert sync_tools.run_sync([dtype])[dtype]["status"] == "ok"
+        with contextlib.closing(sqlite3.connect(cache)) as conn:
+            (row,) = conn.execute(f"SELECT {self._COLUMN[dtype]}").fetchall()
+        return row
+
+    @pytest.mark.parametrize("dtype", _COLUMN)
+    def test_it_stays_while_a_zero_or_a_new_value_replaces_it(self, cache, monkeypatch, dtype):
+        kept, other = self._sync(cache, monkeypatch, dtype, self._answer(dtype, 20))
+        assert (kept, bool(other)) == (20, True)
+        for value, then in ((None, 20), (30, 30), (0, 0), (None, 0)):
+            row = self._sync(cache, monkeypatch, dtype, self._answer(dtype, value))
+            assert row == (then, other)
+
+    def test_a_different_sleep_on_the_same_date_does_not_inherit_it(self, cache, monkeypatch):
+        """The date and source are the key, so a nap takes the night's row."""
+        night = fake_sleep_summary(startdate=1736899200, sleep_score=80)
+        nap = fake_sleep_summary(startdate=1736949600, total_sleep=1800, sleep_score=None)
+        self._sync(cache, monkeypatch, "sleep", {"series": [night]})
+        assert self._sync(cache, monkeypatch, "sleep", {"series": [night, nap]}) == (None, 1800)
+
+    def test_the_last_sleep_of_a_date_keeps_its_value_when_both_are_read_again(
+        self, cache, monkeypatch
+    ):
+        """Saved over the nap first, the night would leave it nothing to keep."""
+        night = fake_sleep_summary(startdate=1736899200, sleep_score=80)
+        nap = {"startdate": 1736949600, "total_sleep": 1800}
+        for score in (70, None):
+            answer = {"series": [night, fake_sleep_summary(**nap, sleep_score=score)]}
+            assert self._sync(cache, monkeypatch, "sleep", answer) == (70, 1800)
+
+    def test_one_night_from_two_devices_is_kept_from_both(self, cache, monkeypatch):
+        series = [{**fake_sleep_summary(), "model": model} for model in (16, 32)]
+        monkeypatch.setattr(api, "post", lambda url, params: {"series": series})
+        sync_tools.run_sync(["sleep"])
+        with contextlib.closing(sqlite3.connect(cache)) as conn:
+            rows = conn.execute("SELECT device_model FROM sleep_summaries ORDER BY 1").fetchall()
+        assert rows == [("16",), ("32",)]
+
+
 class TestAWorkoutReadAgain:
     """The cache stores no workout id, and changing a workout's type changes half of its key."""
 

@@ -304,7 +304,8 @@ def _sync_sleep(conn, start_ymd: str, end_ymd: str) -> int:
         else:
             break
 
-    for row in rows:
+    # Two sleeps can share a key. Saving both would lose what the last one keeps.
+    for row in {(r["date"], r["device_model"]): r for r in rows}.values():
         db.save_sleep_summary(conn, row)
     conn.commit()
     return len(rows)
