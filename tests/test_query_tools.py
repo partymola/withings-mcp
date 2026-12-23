@@ -43,7 +43,7 @@ from withings_mcp.tools import activity_tools, body_tools, device_tools, heart_t
 # to naive/local time. See test_tz_shift_does_not_move_the_date for the tz guard.
 _TS = 1736899200
 _TS_DATE = "2025-01-15"
-_TS_DATETIME = "2025-01-15 00:00"
+_TS_DATETIME = "2025-01-15 00:00 UTC"
 _TS_ISO = "2025-01-15T00:00:00+00:00"
 
 

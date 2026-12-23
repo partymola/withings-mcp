@@ -368,8 +368,7 @@ def fake_ecg_recording(timestamp=1736899200, heart_rate=60, afib=0, signalid=500
     return {
         "timestamp": timestamp,
         "heart_rate": heart_rate,
-        "ecg": {"afib": afib},
-        "signalid": signalid,
+        "ecg": {"signalid": signalid, "afib": afib},
     }
 
 

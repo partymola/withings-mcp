@@ -45,10 +45,10 @@ def _fetch_heart(start_date, end_date):
                 {
                     "date": datetime.fromtimestamp(
                         entry.get("timestamp", 0), tz=timezone.utc
-                    ).strftime("%Y-%m-%d %H:%M"),
+                    ).strftime("%Y-%m-%d %H:%M UTC"),
                     "heart_rate": entry.get("heart_rate"),
                     "afib": _AFIB_STATUS.get(ecg.get("afib"), "unknown"),
-                    "signal_id": entry.get("signalid"),
+                    "signal_id": ecg.get("signalid"),
                 }
             )
 
@@ -79,9 +79,10 @@ async def withings_get_heart(
         end_date: End date as "YYYY-MM-DD", "YYYY-MM" (its last day), or
             "Nd". Default: today.
 
-    Returns ECG recording list with timestamps, AFib classification
-    (negative/positive/inconclusive), and heart rate. Does not include
-    raw signal waveforms.
+    Returns ECG recording list with UTC times, AFib classification
+    (negative/positive/inconclusive), and heart rate. Convert the time to
+    the user's zone before naming a time of day. Does not include raw
+    signal waveforms.
     For resting heart rate trends, use withings_get_body or
     withings_get_sleep instead.
     """

@@ -22,7 +22,7 @@ def _fetch_devices():
         last_session = d.get("last_session_date")
         if last_session:
             last_session = datetime.fromtimestamp(last_session, tz=timezone.utc).strftime(
-                "%Y-%m-%d %H:%M"
+                "%Y-%m-%d %H:%M UTC"
             )
 
         devices.append(
