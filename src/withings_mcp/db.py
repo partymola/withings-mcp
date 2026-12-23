@@ -180,6 +180,11 @@ def save_workout(conn: sqlite3.Connection, row: dict):
     )
 
 
+def delete_workouts_starting(conn: sqlite3.Connection, startdate: str):
+    """Drop the workouts with this start, uncommitted, for Withings' current ones to replace."""
+    conn.execute("DELETE FROM workouts WHERE startdate = ?", (startdate,))
+
+
 def log_sync(
     conn: sqlite3.Connection, data_type: str, status: str, records_added: int = 0, notes: str = ""
 ):

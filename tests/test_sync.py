@@ -149,6 +149,47 @@ class TestAnIncrementalSyncReachesBackPastTheLast:
         assert rows == [("2026-03-08", 9000), ("2026-03-09", 5000)]
 
 
+class TestAWorkoutReadAgain:
+    """The cache stores no workout id, and changing a workout's type changes half of its key."""
+
+    def _sync(self, monkeypatch, *workouts):
+        monkeypatch.setattr(api, "post", lambda url, params: {"series": list(workouts)})
+        assert sync_tools.run_sync(["workouts"])["workouts"]["status"] == "ok"
+
+    def _cached(self, cache):
+        with contextlib.closing(sqlite3.connect(cache)) as conn:
+            query = "SELECT startdate, category FROM workouts ORDER BY startdate, category"
+            return conn.execute(query).fetchall()
+
+    def test_one_whose_type_was_changed_replaces_the_old_copy(self, cache, monkeypatch):
+        before = fake_workout(startdate=1736935200 - 86400, category=3)
+        after = fake_workout(startdate=1736935200 + 86400, category=4)
+        self._sync(monkeypatch, before, fake_workout(category=1), after)
+        self._sync(monkeypatch, fake_workout(category=2))
+        assert self._cached(cache) == [
+            ("2025-01-14T10:00:00+00:00", 3),
+            ("2025-01-15T10:00:00+00:00", 2),
+            ("2025-01-16T10:00:00+00:00", 4),
+        ]
+
+    def test_two_that_start_together_are_both_kept(self, cache, monkeypatch):
+        together = (fake_workout(category=1), fake_workout(category=2))
+        for _ in range(2):
+            self._sync(monkeypatch, *together)
+            assert [category for _, category in self._cached(cache)] == [1, 2]
+
+    def test_a_save_that_fails_leaves_the_old_copy(self, cache, monkeypatch):
+        self._sync(monkeypatch, fake_workout(category=1))
+
+        def fail(conn, row):
+            raise sqlite3.OperationalError("a fictional failure")
+
+        monkeypatch.setattr(db, "save_workout", fail)
+        with pytest.raises(sqlite3.OperationalError):
+            self._sync(monkeypatch, fake_workout(category=2))
+        assert [category for _, category in self._cached(cache)] == [1]
+
+
 class TestHowFarBackDaysReaches:
     @pytest.mark.parametrize(
         ("days", "start"),

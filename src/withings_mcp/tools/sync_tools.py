@@ -411,6 +411,9 @@ def _sync_workouts(conn, start_ymd: str, end_ymd: str) -> int:
         else:
             break
 
+    # All of them before any save, or two that start together lose one.
+    for row in rows:
+        db.delete_workouts_starting(conn, row["startdate"])
     for row in rows:
         db.save_workout(conn, row)
     conn.commit()
