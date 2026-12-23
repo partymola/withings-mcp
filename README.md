@@ -12,7 +12,7 @@ MCP server for the [Withings Health API](https://developer.withings.com/) with O
 
 **What makes this different from other Withings MCP servers:**
 - Local SQLite cache for fast offline queries and historical trend analysis
-- Incremental sync - only fetches new data since last sync
+- Incremental sync - fetches from 14 days before the last sync, so late uploads from a device are not missed
 - Broad Withings coverage: 17 body-composition metrics plus sleep, daily activity, workouts, and ECG/AFib
 - Automatic OAuth token refresh (access tokens: 3h, refresh tokens: 1 year)
 - Zero dependencies beyond `mcp` (HTTP via stdlib)
@@ -84,7 +84,7 @@ claude mcp add -s user withings -- /path/to/withings-mcp/.venv/bin/withings-mcp
 
 In Claude Code, say: "Sync my Withings data"
 
-This runs `withings_sync` to populate the local cache. Subsequent syncs only fetch new data.
+This runs `withings_sync` to populate the local cache. Later syncs fetch new data and check the last 14 days again.
 
 If anything does not work - no data where you expect it, a sync that stops happening - run `withings-mcp doctor`. It reports the paths and credentials actually in use and what needs fixing, without making an API call.
 

@@ -3,7 +3,7 @@
 import contextlib
 import sqlite3
 import time
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -12,6 +12,7 @@ from tests.fixtures import (
     fake_measure_group,
     fake_sleep_summary,
     fake_workout,
+    local_noon,
 )
 from withings_mcp import api, db
 from withings_mcp.tools import sync_tools
@@ -60,12 +61,21 @@ def _log(path, synced_at, status="ok", data_type="activity"):
 
 @pytest.fixture
 def ranges(monkeypatch):
-    """The (start, end) days of each activity request, answered with nothing."""
+    """The (start, end) days of each request, answered with nothing."""
     asked = []
 
     def post(url, params):
-        asked.append((params["startdateymd"], params["enddateymd"]))
-        return {"activities": []}
+        if params["action"] == "getmeas":
+            # Epochs at midnight UTC, the end being the midnight after the last day.
+            first, after = (
+                datetime.fromtimestamp(params[k], tz=timezone.utc) for k in ("startdate", "enddate")
+            )
+            assert first.time() == after.time() == datetime.min.time()
+            days = (first.date(), after.date() - timedelta(days=1))
+            asked.append(tuple(day.isoformat() for day in days))
+        else:
+            asked.append((params["startdateymd"], params["enddateymd"]))
+        return {}
 
     monkeypatch.setattr(api, "post", post)
     return asked
@@ -92,6 +102,49 @@ def zone(monkeypatch):
     yield force
     monkeypatch.undo()
     time.tzset()
+
+
+class TestAnIncrementalSyncReachesBackPastTheLast:
+    """Withings lists data by the day it was measured, however late the device uploads it."""
+
+    @pytest.mark.parametrize("dtype", _PAGES)
+    def test_it_starts_fourteen_days_before_the_last_good_sync(
+        self, cache, monkeypatch, ranges, dtype
+    ):
+        _log(cache, local_noon("2026-03-09"), data_type=dtype)
+        _log(cache, local_noon("2026-03-11"), "error", data_type=dtype)
+        _today_is(monkeypatch, 2026, 3, 12)
+        assert sync_tools.run_sync([dtype])[dtype]["status"] == "ok"
+        assert ranges == [("2026-02-23", "2026-03-12")]
+
+    def test_a_day_uploaded_late_is_added_and_a_partial_one_completed(self, cache, monkeypatch):
+        days = {"2026-03-08": 1000}
+
+        def post(url, params):
+            asked = range_of(params)
+            return {
+                "activities": [fake_activity(d, steps=n) for d, n in days.items() if d in asked]
+            }
+
+        def range_of(params):
+            first, last = (date.fromisoformat(params[k]) for k in ("startdateymd", "enddateymd"))
+            return {
+                date.fromordinal(n).isoformat()
+                for n in range(first.toordinal(), last.toordinal() + 1)
+            }
+
+        monkeypatch.setattr(api, "post", post)
+        _today_is(monkeypatch, 2026, 3, 9)
+        sync_tools.run_sync(["activity"])
+        with contextlib.closing(sqlite3.connect(cache)) as conn:
+            conn.execute("UPDATE sync_log SET synced_at = ?", (local_noon("2026-03-11"),))
+            conn.commit()
+        days.update({"2026-03-08": 9000, "2026-03-09": 5000})
+        _today_is(monkeypatch, 2026, 3, 12)
+        sync_tools.run_sync(["activity"])
+        with contextlib.closing(sqlite3.connect(cache)) as conn:
+            rows = conn.execute("SELECT date, steps FROM activities ORDER BY date").fetchall()
+        assert rows == [("2026-03-08", 9000), ("2026-03-09", 5000)]
 
 
 class TestTheDailySyncCountsTheMachinesOwnDays:

@@ -26,6 +26,10 @@ logger = logging.getLogger(__name__)
 # All cacheable measure type IDs
 _BODY_MEASTYPES = ",".join(str(k) for k in MEASURE_TYPES.keys())
 
+# Withings selects by the day a thing was measured, and a device can upload it
+# days later, so a sync asks again for the days before the last one.
+_OVERLAP = timedelta(days=14)
+
 
 def _local_day(synced_at: str) -> date:
     """The day a sync-log time fell on by this machine's clock, as `date.today()` counts."""
@@ -39,7 +43,7 @@ def run_sync(types: list[str], days: int = 30) -> dict:
         types: List of data types to sync. Valid values: "body", "sleep",
             "activity", "workouts".
         days: Days of history to fetch on first sync (default: 30).
-            Subsequent syncs are incremental from last sync timestamp.
+            Subsequent syncs start 14 days before the last successful one.
 
     Returns a dict mapping each data type to its sync result.
     """
@@ -58,15 +62,12 @@ def _run_sync(conn, types: list[str], days: int) -> dict:
 
     for dtype in types:
         try:
-            # Determine start date: last sync or N days ago, or a backfill mark before that
             last = db.get_last_sync(conn, dtype)
-            if last:
-                start_date = min(today, _local_day(last))
-            else:
-                start_date = today - timedelta(days=days)
             backfill = db.get_backfill(conn, dtype)
-            if backfill:
-                start_date = min(start_date, datetime.fromisoformat(backfill).date())
+            starts = [min(today, _local_day(t)) - _OVERLAP for t in (last, backfill) if t]
+            if not last:
+                starts.append(today - timedelta(days=days))
+            start_date = min(starts)
 
             end_date = today
             start_ymd = start_date.isoformat()
@@ -394,7 +395,8 @@ async def withings_sync(
     Fetches data from the Withings API and stores it in SQLite for fast
     offline queries. Run this before using other withings_get_* tools.
 
-    Syncs incrementally: only fetches data newer than the last sync.
+    Syncs incrementally: starts 14 days before the last sync, so data a
+    device uploads up to two weeks late is still cached.
     First sync fetches the specified number of days of history.
 
     Args:

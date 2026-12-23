@@ -2,11 +2,12 @@
 
 A merge writes one for each type it added rows to, at the older of the two
 caches' last successful syncs, so the span between the old cache's last sync
-and the new cache's first is fetched.
+and the new cache's first is fetched. A sync starts 14 days before the mark, as
+it does before a last successful sync.
 """
 
 import sqlite3
-from datetime import date
+from datetime import date, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -68,8 +69,8 @@ def test_a_sync_starts_from_the_backfill_mark_and_clears_it(cache):
     starts = []
     with _sync(starts):
         results = sync_tools.run_sync(["activity"])
-    assert starts == ["2026-09-01"]
-    assert results["activity"]["range"].startswith("2026-09-01 to ")
+    assert starts == ["2026-08-18"]
+    assert results["activity"]["range"].startswith("2026-08-18 to ")
     assert [status for status, _ in _statuses(cache)] == ["ok", "ok"]
 
 
@@ -82,7 +83,7 @@ def test_a_mark_later_than_the_last_sync_does_not_move_the_start(cache):
     starts = []
     with _sync(starts):
         sync_tools.run_sync(["activity"])
-    assert starts == ["2026-09-01"]
+    assert starts == ["2026-08-18"]
 
 
 def test_with_no_successful_sync_the_mark_is_the_start(cache):
@@ -94,7 +95,19 @@ def test_with_no_successful_sync_the_mark_is_the_start(cache):
     starts = []
     with _sync(starts):
         sync_tools.run_sync(["activity"], days=30)
-    assert starts == ["2026-09-01"]
+    assert starts == ["2026-08-18"]
+
+
+def test_a_recent_mark_does_not_shorten_a_first_sync(cache):
+    today = date.today()
+    conn = sqlite3.connect(cache)
+    conn.execute("DELETE FROM sync_log")
+    _log(conn, local_noon(today - timedelta(days=3)), "backfill")
+    conn.close()
+    starts = []
+    with _sync(starts):
+        sync_tools.run_sync(["activity"])
+    assert starts == [(today - timedelta(days=30)).isoformat()]
 
 
 def test_a_failed_sync_keeps_the_mark(cache):
@@ -121,12 +134,12 @@ def test_a_mark_written_during_a_sync_survives_it_and_the_next_sync_reaches_it(c
     starts = []
     with _sync(starts, merge_meanwhile):
         sync_tools.run_sync(["activity"])
-    assert starts == ["2026-12-04"]
+    assert starts == ["2026-11-20"]
     assert ("backfill", _MARK) in _statuses(cache)
 
     with _sync(starts):
         sync_tools.run_sync(["activity"])
-    assert starts[-1] == "2026-09-01"
+    assert starts[-1] == "2026-08-18"
     assert "backfill" not in [status for status, _ in _statuses(cache)]
 
 
@@ -138,7 +151,7 @@ def test_of_two_marks_the_earlier_is_the_start(cache):
     starts = []
     with _sync(starts):
         sync_tools.run_sync(["activity"])
-    assert starts == ["2026-08-01"]
+    assert starts == ["2026-07-18"]
 
 
 def test_a_mark_only_clears_its_own_type(cache):
