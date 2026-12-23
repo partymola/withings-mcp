@@ -38,6 +38,15 @@ def _avg(values: list) -> float | None:
     return round(sum(values) / len(values), 1) if values else None
 
 
+def _avg_duration(values: list) -> str | None:
+    """Average as a duration, returning None for empty lists: "0m" is a measurement."""
+    return format_duration(int(_avg(values))) if values else None
+
+
+def _recorded(rows: list[dict], field: str) -> list:
+    return [r[field] for r in rows if r.get(field) is not None]
+
+
 def _trend_body(conn, start_date: str, end_date: str, period: str) -> dict:
     """Compute body composition trends."""
     rows = db.query_body(conn, start_date, end_date)
@@ -111,9 +120,9 @@ def _trend_sleep(conn, start_date: str, end_date: str, period: str) -> dict:
         entry = {
             "period": key,
             "nights": len(b.get("total_sleep_sec", [])),
-            "avg_total_sleep": format_duration(int(_avg(b.get("total_sleep_sec", [])) or 0)),
-            "avg_deep_sleep": format_duration(int(_avg(b.get("deep_sleep_sec", [])) or 0)),
-            "avg_rem_sleep": format_duration(int(_avg(b.get("rem_sleep_sec", [])) or 0)),
+            "avg_total_sleep": _avg_duration(b.get("total_sleep_sec", [])),
+            "avg_deep_sleep": _avg_duration(b.get("deep_sleep_sec", [])),
+            "avg_rem_sleep": _avg_duration(b.get("rem_sleep_sec", [])),
             "avg_sleep_score": _avg(b.get("sleep_score", [])),
             "avg_hr": _avg(b.get("hr_average", [])),
             "avg_rr": _avg(b.get("rr_average", [])),
@@ -234,20 +243,19 @@ def _compare_periods(conn, data_type: TrendType, ranges: list[tuple[date, date]]
         if not rows:
             return {"count": 0}
         if dtype == "body":
-            weights = [r["weight_kg"] for r in rows if r.get("weight_kg")]
-            fats = [r["fat_pct"] for r in rows if r.get("fat_pct")]
-            return {"count": len(rows), "avg_weight": _avg(weights), "avg_fat_pct": _avg(fats)}
-        elif dtype == "sleep":
-            scores = [r["sleep_score"] for r in rows if r.get("sleep_score")]
-            durations = [r["total_sleep_sec"] for r in rows if r.get("total_sleep_sec")]
             return {
                 "count": len(rows),
-                "avg_sleep_score": _avg(scores),
-                "avg_total_sleep": format_duration(int(_avg(durations) or 0)),
+                "avg_weight": _avg(_recorded(rows, "weight_kg")),
+                "avg_fat_pct": _avg(_recorded(rows, "fat_pct")),
+            }
+        elif dtype == "sleep":
+            return {
+                "count": len(rows),
+                "avg_sleep_score": _avg(_recorded(rows, "sleep_score")),
+                "avg_total_sleep": _avg_duration(_recorded(rows, "total_sleep_sec")),
             }
         elif dtype == "activity":
-            steps = [r["steps"] for r in rows if r.get("steps")]
-            return {"count": len(rows), "avg_steps": _avg(steps)}
+            return {"count": len(rows), "avg_steps": _avg(_recorded(rows, "steps"))}
         return {"count": len(rows)}
 
     result_a = summarize(period_a, data_type)

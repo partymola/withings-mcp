@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `withings-mcp doctor` stays fast on a cache with a long sync history. It slowed down with every sync. What it reports is unchanged.
+- `withings_trends` returns `null` for a sleep duration nothing recorded. It said `0m`, which reads as no sleep.
+- `withings_trends` with `compare` counts zeros in its averages. A day with no steps was left out, so the average came back too high.
 - When a client connects, the server now tells it which version it is.
 - `withings_get_sleep(detail=True)` fetches each day on its own. Withings' documentation says a longer request may be answered for its first 24 hours only, so nights could be missing from the reply.
 - `withings_get_sleep(detail=True)` covers 7 days at most, counting the end date. A longer range keeps its newest 7 days. The limit is this server's own.

@@ -304,6 +304,67 @@ class TestComparePeriods(unittest.TestCase):
                 )
 
 
+class TestNoDataIsNotZero(unittest.TestCase):
+    """A night with no stages recorded is not a night without deep sleep."""
+
+    def _nights(self, *rows):
+        conn = _get_test_db()
+        for i, row in enumerate(rows):
+            save_sleep_summary(conn, {**_sleep_row(f"2026-03-{10 + i}"), **row})
+        conn.commit()
+        return conn
+
+    def _both(self, conn):
+        (trend,) = _trend_sleep(conn, "2026-03-01", "2026-03-31", "monthly")["periods"]
+        compared = _compare_periods(conn, "sleep", _compare_ranges("2026-03 vs 2026-02"))
+        return trend, compared["period_1"]
+
+    def test_each_duration_is_the_one_its_name_says(self):
+        trend, compared = self._both(self._nights({}))
+        self.assertEqual(trend["avg_total_sleep"], "8h 0m")
+        self.assertEqual(trend["avg_deep_sleep"], "1h 0m")
+        self.assertEqual(trend["avg_rem_sleep"], "2h 0m")
+        self.assertEqual(compared["avg_total_sleep"], "8h 0m")
+
+    def test_a_duration_nothing_recorded_is_null(self):
+        nothing = dict.fromkeys(("total_sleep_sec", "deep_sleep_sec", "rem_sleep_sec"))
+        trend, compared = self._both(self._nights(nothing))
+        self.assertIsNone(trend["avg_total_sleep"])
+        self.assertIsNone(trend["avg_deep_sleep"])
+        self.assertIsNone(trend["avg_rem_sleep"])
+        self.assertIsNone(compared["avg_total_sleep"])
+
+    def test_a_duration_recorded_as_zero_stays_zero(self):
+        zero = dict.fromkeys(("total_sleep_sec", "deep_sleep_sec", "rem_sleep_sec"), 0)
+        trend, compared = self._both(self._nights(zero))
+        self.assertEqual(trend["avg_total_sleep"], "0m")
+        self.assertEqual(trend["avg_deep_sleep"], "0m")
+        self.assertEqual(trend["avg_rem_sleep"], "0m")
+        self.assertEqual(compared["avg_total_sleep"], "0m")
+
+    def test_compare_averages_the_zeros_and_skips_what_is_missing(self):
+        conn = self._nights(
+            {"sleep_score": 0, "total_sleep_sec": 0},
+            {"sleep_score": 80, "total_sleep_sec": 28800},
+            {"sleep_score": None, "total_sleep_sec": None},
+        )
+        for day, steps in ((10, 0), (11, 10000), (12, None)):
+            save_activity(conn, _activity_row(f"2026-03-{day}", steps=steps))
+        for day, value in ((10, 0.0), (11, 70.0)):
+            save_body_measurement(conn, _body_row(f"2026-03-{day}", day, value, value))
+        save_body_measurement(
+            conn, {**_body_row("2026-03-12", 12), "weight_kg": None, "fat_pct": None}
+        )
+        conn.commit()
+        ranges = _compare_ranges("2026-03 vs 2026-02")
+        sleep = _compare_periods(conn, "sleep", ranges)["period_1"]
+        self.assertEqual((sleep["avg_sleep_score"], sleep["avg_total_sleep"]), (40.0, "4h 0m"))
+        activity = _compare_periods(conn, "activity", ranges)["period_1"]
+        self.assertEqual(activity["avg_steps"], 5000.0)
+        body = _compare_periods(conn, "body", ranges)["period_1"]
+        self.assertEqual((body["avg_weight"], body["avg_fat_pct"]), (35.0, 35.0))
+
+
 class TestTheTrendConnection(unittest.TestCase):
     def test_a_failing_trend_does_not_abandon_the_connection(self):
         # Closed where the trend fails, not whenever the traceback is freed.
