@@ -73,28 +73,35 @@ def _fetch_summary_live(start_date, end_date):
 
 
 def _fetch_detail_live(start_date, end_date):
-    """Fetch detailed sleep phases from the API. Max 7 days."""
-    start_ts = int(
-        datetime.combine(start_date, datetime.min.time(), tzinfo=timezone.utc).timestamp()
-    )
-    end_ts = int(
-        datetime.combine(
-            end_date + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc
-        ).timestamp()
-    )
+    """Fetch detailed sleep phases from the API, one request per day.
 
-    body = api.post(
-        WITHINGS_SLEEP_V2_URL,
-        {
-            "action": "get",
-            "startdate": start_ts,
-            "enddate": end_ts,
-            "data_fields": "hr,rr,snoring",
-        },
-    )
+    Withings' reference says a range over 24 hours is answered for its first 24
+    hours only, and also that one call can span 7 days.
+    """
+    entries = {}
+    for day in range((end_date - start_date).days + 1):
+        midnight = datetime.combine(
+            start_date + timedelta(days=day), datetime.min.time(), tzinfo=timezone.utc
+        )
+        body = api.post(
+            WITHINGS_SLEEP_V2_URL,
+            {
+                "action": "get",
+                "startdate": int(midnight.timestamp()),
+                "enddate": int((midnight + timedelta(days=1)).timestamp()),
+                "data_fields": "hr,rr,snoring",
+            },
+        )
+        # A phase at midnight can come back for both days, each with its own samples.
+        for entry in body.get("series", []):
+            phase = tuple(entry.get(k) for k in ("startdate", "enddate", "state", "model_id"))
+            kept = entries.setdefault(phase, dict(entry))
+            for samples in ("hr", "rr"):
+                if isinstance(entry.get(samples), dict):
+                    kept[samples] = {**(kept.get(samples) or {}), **entry[samples]}
 
     phases = []
-    for entry in body.get("series", []):
+    for entry in entries.values():
         phases.append(
             {
                 "start": datetime.fromtimestamp(entry["startdate"], tz=timezone.utc).isoformat(),
@@ -123,8 +130,7 @@ async def withings_get_sleep(
 
     Detail mode (detail=True): minute-by-minute sleep phases (awake,
     light, deep, REM) with HR and respiratory rate. Always fetched live.
-    Maximum 7 days per request (Withings API limit); a longer range keeps
-    its newest 7 days.
+    Maximum 7 days; a longer range keeps its newest 7 days.
 
     Args:
         start_date: Start date as "YYYY-MM-DD", "YYYY-MM", or "7d".
@@ -144,7 +150,7 @@ async def withings_get_sleep(
     start, end = parse_date(start_date, end_date, default_days=default_days)
 
     if detail:
-        # Withings takes 7 days at most. Both ends count, so keep the newest 7.
+        # Each day is a request. Both ends count, so this keeps the newest 7.
         if (end - start).days > 6:
             start = end - timedelta(days=6)
 

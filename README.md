@@ -31,7 +31,7 @@ MCP server for the [Withings Health API](https://developer.withings.com/) with O
 | `withings_get_devices` | Connected devices with battery status | Live API (always) |
 | `withings_trends` | Period averages, weekly/monthly/quarterly trends, comparisons | Local cache (auto-syncs if stale) |
 
-The cache-backed query tools auto-sync when their data is stale, and accept `live=True` to bypass the cache and fetch straight from the Withings API. If that sync fails, they answer from the cache with a `sync_warning` saying why and when the last successful sync was. `withings_get_heart` and `withings_get_devices` are always live. `withings_get_sleep(detail=True)` returns minute-by-minute sleep phases (live, up to 7 days per request).
+The cache-backed query tools auto-sync when their data is stale, and accept `live=True` to bypass the cache and fetch straight from the Withings API. If that sync fails, they answer from the cache with a `sync_warning` saying why and when the last successful sync was. `withings_get_heart` and `withings_get_devices` are always live. `withings_get_sleep(detail=True)` returns minute-by-minute sleep phases (live, up to 7 days per call, fetched one day at a time).
 
 Withings lists ECG, AFib and automatic SpO2 readings under its Advanced Biomarkers plan only. Its data page marks some sleep and body metrics the same way, such as sleep score and visceral fat. An app on the free plan may not receive them ([Available Health Data](https://developer.withings.com/developer-guide/v3/data-api/all-available-health-data/)).
 

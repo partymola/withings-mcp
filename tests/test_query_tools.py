@@ -404,6 +404,11 @@ class TestGetBody:
 # --- withings_get_sleep ---
 
 
+def _asked(post):
+    """The (start, end) of every request made, in order."""
+    return [(c.args[1]["startdate"], c.args[1]["enddate"]) for c in post.call_args_list]
+
+
 class TestGetSleep:
     def test_cache_hit_formats_durations(self, cache):
         cache(db.save_sleep_summary, fake_sleep_db_row(date="2026-01-15", total_sleep_sec=28800))
@@ -449,7 +454,6 @@ class TestGetSleep:
         }
         with patch.object(sleep_tools.api, "post", return_value=resp) as post:
             out = _payload(sleep_tools.withings_get_sleep(detail=True))
-        # action "get" hits the sleep endpoint once for the detail path.
         assert post.call_args.args[1]["action"] == "get"
         assert out["count"] == 2
         assert [p["state"] for p in out["phases"]] == ["deep", "rem"]
@@ -462,7 +466,7 @@ class TestGetSleep:
         resp = {"series": [fake_sleep_phase(startdate=_TS, enddate=_TS + 3600)]}
         with patch.object(sleep_tools.api, "post", return_value=resp) as post:
             out = _payload(sleep_tools.withings_get_sleep(detail=True, live=False))
-        post.assert_called_once()
+        post.assert_called()
         assert "phases" in out
 
     def test_detail_defaults_and_resolves_sleep_states(self):
@@ -484,36 +488,95 @@ class TestGetSleep:
         resp = {"series": []}
         with patch.object(sleep_tools.api, "post", return_value=resp) as post:
             _run(sleep_tools.withings_get_sleep("2025-01-01", "2025-01-31", detail=True))
-        params = post.call_args.args[1]
-        assert params["startdate"] == jan_1 + 24 * 86400
-        assert params["enddate"] == jan_1 + 31 * 86400  # the end is never moved
+        # The end is never moved.
+        assert _asked(post) == [(jan_1 + d * 86400, jan_1 + (d + 1) * 86400) for d in range(24, 31)]
 
     def test_detail_clamp_boundary_at_eight_days(self):
         # 1 to 8 January is eight days, one more than the limit.
         jan_1 = 1735689600
         with patch.object(sleep_tools.api, "post", return_value={"series": []}) as post:
             _run(sleep_tools.withings_get_sleep("2025-01-01", "2025-01-08", detail=True))
-        assert post.call_args.args[1]["startdate"] == jan_1 + 86400  # starts on the 2nd
+        assert _asked(post)[0][0] == jan_1 + 86400  # starts on the 2nd
 
     def test_detail_within_seven_days_is_not_changed(self):
         jan_1 = 1735689600
         with patch.object(sleep_tools.api, "post", return_value={"series": []}) as post:
             _run(sleep_tools.withings_get_sleep("2025-01-01", "2025-01-06", detail=True))
-        params = post.call_args.args[1]
-        assert params["startdate"] == jan_1
-        assert params["enddate"] == jan_1 + 6 * 86400
+        assert _asked(post)[0][0] == jan_1
+        assert _asked(post)[-1][1] == jan_1 + 6 * 86400
 
     @pytest.mark.parametrize("start", [None, "7d"], ids=["default", "7d"])
     def test_detail_over_the_last_week_ends_with_today(self, start):
         today = date.today()  # the tool's own "today", which is local
         with patch.object(sleep_tools.api, "post", return_value={"series": []}) as post:
             _run(sleep_tools.withings_get_sleep(start, detail=True))
-        params = post.call_args.args[1]
         midnight_after = datetime.combine(
             today + timedelta(days=1), datetime.min.time(), tzinfo=timezone.utc
         )
-        assert params["enddate"] == int(midnight_after.timestamp())
-        assert params["enddate"] - params["startdate"] == 7 * 86400
+        (first, _), *_, (_, last) = _asked(post)
+        assert last == int(midnight_after.timestamp())
+        assert last - first == 7 * 86400
+
+    @pytest.mark.parametrize("answers_only", [86400, 7 * 86400], ids=["24-hours", "7-days"])
+    def test_detail_returns_every_night_once_under_either_limit_withings_documents(
+        self, answers_only
+    ):
+        """Its reference says both that a longer range gets only its first 24
+        hours, and that one call can span 7 days."""
+        jan_1 = 1735689600
+        midnight = jan_1 + 3 * 86400
+        phases = [
+            fake_sleep_phase(startdate=jan_1 + d * 86400 + 7200, enddate=jan_1 + d * 86400 + 9000)
+            for d in range(7)
+        ]
+        # One phase crosses midnight and the next day's window overlaps it too;
+        # one starts at midnight, which is the end of one window and the start
+        # of another; and a second device saw the same phase as the first.
+        crossing = fake_sleep_phase(startdate=midnight - 600, enddate=midnight)
+        crossing["enddate"] += 600
+        at_midnight = fake_sleep_phase(startdate=midnight, enddate=midnight + 600, state=2)
+        phases += [{**crossing, "model_id": 63}, {**crossing, "model_id": 93}, at_midnight]
+
+        def post(url, params):
+            start = params["startdate"]
+            end = min(params["enddate"], start + answers_only)
+            return {
+                "series": [p for p in phases if p["startdate"] <= end and p["enddate"] >= start]
+            }
+
+        with patch.object(sleep_tools.api, "post", side_effect=post):
+            out = _payload(sleep_tools.withings_get_sleep("2025-01-01", "2025-01-07", detail=True))
+        assert sorted(p["start"] for p in out["phases"]) == sorted(
+            datetime.fromtimestamp(p["startdate"], tz=timezone.utc).isoformat() for p in phases
+        )
+        assert out["count"] == len(phases)
+
+    def test_detail_keeps_phases_that_differ_in_state_or_end_alone(self):
+        base = fake_sleep_phase(startdate=_TS, enddate=_TS + 600, state=1)
+        series = [base, {**base, "state": 3}, {**base, "enddate": _TS + 1200}]
+        with patch.object(sleep_tools.api, "post", return_value={"series": series}):
+            out = _payload(sleep_tools.withings_get_sleep(detail=True))
+        assert [(p["state"], p["end"][11:16]) for p in out["phases"]] == [
+            ("light", "00:10"),
+            ("rem", "00:10"),
+            ("light", "00:20"),
+        ]
+
+    def test_detail_joins_the_samples_of_a_phase_two_days_returned(self):
+        """Each day's answer may hold only the samples taken on that day."""
+        before, after = str(_TS - 60), str(_TS + 60)
+        phase = fake_sleep_phase(startdate=_TS - 600, enddate=_TS + 600)
+        answers = [
+            {"series": [{**phase, "hr": {before: 50}, "rr": {before: 12}}]},
+            {"series": [{**phase, "hr": {after: 60}, "rr": {after: 14}}]},
+            # An empty object can arrive as an empty list, or not at all.
+            {"series": [{**phase, "hr": [], "rr": None}]},
+        ]
+        with patch.object(sleep_tools.api, "post", side_effect=answers):
+            out = _payload(sleep_tools.withings_get_sleep("2025-01-14", "2025-01-16", detail=True))
+        (joined,) = out["phases"]
+        assert joined["hr"] == {before: 50, after: 60}
+        assert joined["rr"] == {before: 12, after: 14}
 
     def test_detail_empty_returns_message_without_hint(self):
         with patch.object(sleep_tools.api, "post", return_value={"series": []}):

@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `withings-mcp doctor` stays fast on a cache with a long sync history. It slowed down with every sync. What it reports is unchanged.
 - When a client connects, the server now tells it which version it is.
-- `withings_get_sleep(detail=True)` covers 7 days at most, counting the end date, as its description says. A longer range keeps its newest 7 days.
+- `withings_get_sleep(detail=True)` fetches each day on its own. Withings' documentation says a longer request may be answered for its first 24 hours only, so nights could be missing from the reply.
+- `withings_get_sleep(detail=True)` covers 7 days at most, counting the end date. A longer range keeps its newest 7 days. The limit is this server's own.
 - Data your watch or scale uploads late now reaches the cache. Each sync asked only for the days since the last one, so a day uploaded after it was never fetched. A day that was still running could also keep a partial step count. Each sync now starts 14 days before the last successful one.
 - An answer from the cache says when the automatic sync before it failed. It gives the reason and the time of the last successful sync. Old data came back with no sign that syncing had stopped, and "No ... found" could mean the same. It suggests `withings-mcp auth` only when your sign-in was refused.
 - You can now fetch older history at any time. `withings_sync` with `days`, or `withings-mcp sync --days N`, was ignored after the first sync. Run it once to fill gaps that earlier releases left, for example `withings-mcp sync --days 365`.
