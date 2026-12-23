@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.13.0] - 2026-12-23
 
 Answers from the cache are more complete in this release, and they tell you when syncing has stopped. After upgrading, run `withings-mcp sync --days 365` once. It fills gaps earlier releases may have left in the last year.
 
@@ -257,7 +257,7 @@ Answers from the cache are more complete in this release, and they tell you when
 - ECG and AFib detection support via `withings_get_heart` (live, not cached).
 - Pre-commit hook (`scripts/check-no-data.sh`) blocking commit of databases, tokens, and other secrets.
 
-[Unreleased]: https://github.com/partymola/withings-mcp/compare/v0.12.1...HEAD
+[0.13.0]: https://github.com/partymola/withings-mcp/compare/v0.12.1...v0.13.0
 [0.12.1]: https://github.com/partymola/withings-mcp/compare/v0.12.0...v0.12.1
 [0.12.0]: https://github.com/partymola/withings-mcp/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/partymola/withings-mcp/compare/v0.10.2...v0.11.0
