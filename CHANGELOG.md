@@ -7,25 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+Answers from the cache are more complete in this release, and they tell you when syncing has stopped. After upgrading, run `withings-mcp sync --days 365` once. It fills gaps earlier releases may have left in the last year.
 
-- `withings-mcp doctor` stays fast on a cache with a long sync history. It slowed down with every sync. What it reports is unchanged.
-- A sign-in Withings refuses with status 100, 101, 102 or 200 now asks for `withings-mcp auth`. It was reported as a network fault or a bare status, which gave you nothing to act on.
-- When Withings answers a token refresh with any other error, the message names its status. It told you to check your connection.
-- `withings_trends` returns `null` for a sleep duration nothing recorded. It said `0m`, which reads as no sleep.
-- `withings_trends` with `compare` counts zeros in its averages. A day with no steps was left out, so the average came back too high.
-- `withings_get_heart` and `withings_get_devices` say that their times are in UTC. They gave a time with no zone, which could be read as your local time.
-- `withings_get_heart` reads each recording's `signal_id` from where Withings documents it. It could come back as `null`.
-- A workout whose type you change in the Withings app no longer appears twice.
-- When a client connects, the server now tells it which version it is.
-- `withings_get_sleep(detail=True)` fetches each day on its own. Withings' documentation says a longer request may be answered for its first 24 hours only, so nights could be missing from the reply.
-- `withings_get_sleep(detail=True)` covers 7 days at most, counting the end date. A longer range keeps its newest 7 days. The limit is this server's own.
-- Data your watch or scale uploads late now reaches the cache. Each sync asked only for the days since the last one, so a day uploaded after it was never fetched. A day that was still running could also keep a partial step count. Each sync now starts 14 days before the last successful one.
-- An answer from the cache says when the automatic sync before it failed. It gives the reason and the time of the last successful sync. Old data came back with no sign that syncing had stopped, and "No ... found" could mean the same. It suggests `withings-mcp auth` only when your sign-in was refused.
-- You can now fetch older history at any time. `withings_sync` with `days`, or `withings-mcp sync --days N`, was ignored after the first sync. Run it once to fill gaps that earlier releases left, for example `withings-mcp sync --days 365`.
-- `days` below 1 is refused. It fetched nothing, counted as a successful first sync, and so used up the only sync that reached back.
-- A slow sync no longer blocks the others. It locked the cache while it waited for more pages from Withings, so another sync at the same time could fail with "database is locked".
-- The daily automatic sync follows your computer's own days. West of UTC, a sync in the evening counted for the next day too, so that day's sync was skipped.
+### When you ask about your data
+
+- **Fewer missing days**
+  - Each sync checks again from 14 days before the last good one. Data your watch or scale uploads late is picked up.
+  - Detailed sleep is fetched one day at a time, for up to 7 days. A longer range gives you the newest 7.
+  - If Withings stops sending a body, sleep or daily activity value, the one in your cache stays. A sleep score after a plan ends is one example.
+- **Clearer answers**
+  - If the sync before an answer fails, the answer says why. It also gives the time of the last good sync.
+  - Change a recent workout's type in the Withings app, and the next sync updates it instead of adding a second one.
+  - Trends show `null` for a sleep duration nothing recorded. `0m` now means a recorded zero.
+  - Comparing two periods counts days with no steps in the average.
+  - ECG times, and each device's last session, are labelled as UTC.
+  - ECG recordings take their signal ID from where Withings documents it.
+
+### When you sync
+
+- **Older history whenever you want it**
+  - `days` works on every sync. After a type's first sync it was ignored.
+  - `days` has to be 1 or more. Anything lower is refused with a message.
+- **Steadier syncing**
+  - The daily sync follows your computer's own calendar day, wherever you live.
+  - Two syncs can run at once with less waiting on each other.
+
+### When something needs fixing
+
+- **Better advice**
+  - More of Withings' sign-in errors now tell you to run `withings-mcp auth`.
+  - Other errors while renewing your sign-in give Withings' status number. Where your setup may be the cause, they suggest `withings-mcp doctor`.
+  - `withings-mcp doctor` stays fast however long you have been syncing.
+
+### For developers
+
+- Cached answers gain a `sync_warning` field when the sync before them failed.
+- `date` in `withings_get_heart` and `last_session` in `withings_get_devices` now end in ` UTC`.
+- The server gives its version when a client connects.
 
 ## [0.12.1] - 2026-12-06
 
