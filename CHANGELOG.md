@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `withings-mcp doctor` stays fast on a cache with a long sync history. It slowed down with every sync. What it reports is unchanged.
+- A sign-in Withings refuses with status 100, 101, 102 or 200 now asks for `withings-mcp auth`. It was reported as a network fault or a bare status, which gave you nothing to act on.
+- When Withings answers a token refresh with any other error, the message names its status. It told you to check your connection.
 - `withings_trends` returns `null` for a sleep duration nothing recorded. It said `0m`, which reads as no sleep.
 - `withings_trends` with `compare` counts zeros in its averages. A day with no steps was left out, so the average came back too high.
 - `withings_get_heart` and `withings_get_devices` say that their times are in UTC. They gave a time with no zone, which could be read as your local time.

@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlencode
 
-from .auth import RefreshNetworkError, TokenRefused, refresh_token
+from .auth import AUTHENTICATION_FAILED, RefreshNetworkError, TokenRefused, refresh_token
 from .errors import WithingsError
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ def post(url: str, params: dict, retries: int = 2) -> dict:
     Handles:
     - Automatic token refresh before each call (5-min buffer)
     - Status-in-body error detection (HTTP always returns 200)
-    - 401: retry, which reads the token file again
+    - A rejected token (401 among others): retry, which reads the token file again
     - 601/602: raise WithingsRateLimitError with recovery guidance
     - Other non-zero status: raise WithingsAPIError
 
@@ -56,6 +56,16 @@ def post(url: str, params: dict, retries: int = 2) -> dict:
             # Not an auth failure: an unreachable server says nothing about the
             # credentials, and advising re-auth would rotate a token file
             # another host may own.
+            status = e.status
+            if e.invalid_params:
+                raise WithingsAPIError(
+                    f"Withings could not refresh the access token (status {status}). "
+                    "Check the setup. Run: withings-mcp doctor"
+                ) from e
+            if status is not None:
+                raise WithingsAPIError(
+                    f"Withings could not refresh the access token (status {status})."
+                ) from e
             raise WithingsAPIError("Network error. Check your connection.") from e
 
         data = urlencode(params).encode()
@@ -107,10 +117,10 @@ def post(url: str, params: dict, retries: int = 2) -> dict:
                 raise WithingsAPIError("Withings returned an unexpected response shape.")
             return payload
 
-        if status == 401:
+        if status in AUTHENTICATION_FAILED:
             # The retry reads the token file again, which picks up a token
             # another process saved since this one was read.
-            logger.info("Token rejected (401), retrying with the token file as it is now")
+            logger.info("Token rejected, retrying with the token file as it is now")
             continue
 
         if status in (601, 602):

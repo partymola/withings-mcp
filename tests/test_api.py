@@ -18,6 +18,9 @@ from withings_mcp.api import (
     post,
 )
 
+# "Authentication failed" in the status table of Withings' API reference.
+_AUTHENTICATION_FAILED = (100, 101, 102, 200, 401)
+
 
 def _mock_urlopen(response_dict):
     """Create a mock urlopen context manager returning a JSON response."""
@@ -212,21 +215,83 @@ class TestAgainstTheRealRefresh(unittest.TestCase):
             return api.post("https://example.invalid/measure", {})
 
     def test_a_rejected_token_is_retried_with_the_token_file_as_it_is_now(self):
-        """A 401 on a data request is answered by reading the file again, so a
+        """A rejection of a data request is answered by reading the file again, so a
         token `withings-mcp auth` saved in the meantime is the one retried."""
         tokens = self.dir / "withings_tokens.json"
-        sent = []
+        for status in _AUTHENTICATION_FAILED:
+            with self.subTest(status=status):
+                sent = []
 
-        def urlopen(request, timeout=None):
-            sent.append(request.get_header("Authorization"))
-            if len(sent) == 1:
-                tokens.write_text('{"access_token": "tok-new", "expires_at": 9999999999}')
-                return _mock_urlopen({"status": 401})
-            return _mock_urlopen({"status": 0, "body": {}})
+                def urlopen(request, timeout=None):
+                    sent.append(request.get_header("Authorization"))
+                    if len(sent) == 1:
+                        tokens.write_text('{"access_token": "tok-new", "expires_at": 9999999999}')
+                        return _mock_urlopen({"status": status})
+                    return _mock_urlopen({"status": 0, "body": {}})
 
-        with patch.object(api.urllib.request, "urlopen", urlopen):
-            self._post_with_token_file('{"access_token": "tok-old", "expires_at": 9999999999}')
-        self.assertEqual(sent, ["Bearer tok-old", "Bearer tok-new"])
+                with patch.object(api.urllib.request, "urlopen", urlopen):
+                    self._post_with_token_file(
+                        '{"access_token": "tok-old", "expires_at": 9999999999}'
+                    )
+                self.assertEqual(sent, ["Bearer tok-old", "Bearer tok-new"])
+
+    def test_the_statuses_withings_documents_as_authentication_failed_are_refusals(self):
+        """On a refresh and on a data request both, and no status beside them but
+        342, a bad signature, which is a refusal on a refresh alone."""
+        for expires_at, request in ((0, "refresh"), (9999999999, "data")):
+            tokens = json.dumps(
+                {"access_token": "a", "refresh_token": "r", "expires_at": expires_at}
+            )
+            refusals = _AUTHENTICATION_FAILED + ((342,) if request == "refresh" else ())
+            for status in (*_AUTHENTICATION_FAILED, 99, 103, 199, 201, 342, 400, 402):
+                with self.subTest(request=request, status=status):
+                    refused = status in refusals
+                    expected = api.WithingsAuthError if refused else api.WithingsAPIError
+                    with self._urlopen_returning(json.dumps({"status": status}).encode()):
+                        with self.assertRaises(expected) as caught:
+                            self._post_with_token_file(tokens)
+                    self.assertEqual("withings-mcp auth" in str(caught.exception), refused)
+
+    def test_a_refresh_withings_answers_with_a_status_names_it(self):
+        """ "Check your connection" sends the user after a fault that is not there."""
+        tokens = '{"access_token": "a", "refresh_token": "r", "expires_at": 0}'
+        for status, answer in (
+            (601, self._urlopen_returning(b'{"status": 601}')),
+            (2555, self._urlopen_returning(b'{"status": 2555}')),
+            (
+                503,
+                patch.object(auth.urllib.request, "urlopen", side_effect=self._http_error(503)),
+            ),
+        ):
+            with self.subTest(status=status), answer:
+                with self.assertRaises(api.WithingsAPIError) as caught:
+                    self._post_with_token_file(tokens)
+                self.assertEqual(
+                    str(caught.exception),
+                    f"Withings could not refresh the access token (status {status}).",
+                )
+
+    def test_a_refresh_with_parameters_withings_rejects_names_doctor_and_not_auth(self):
+        """501 to 511 are "Invalid params" in Withings' status table. The same
+        number as an HTTP code is a server fault, which doctor cannot see."""
+        tokens = '{"access_token": "a", "refresh_token": "r", "expires_at": 0}'
+        for status, named in ((500, False), (501, True), (511, True), (512, False)):
+            with self.subTest(status=status):
+                with self._urlopen_returning(json.dumps({"status": status}).encode()):
+                    with self.assertRaises(api.WithingsAPIError) as caught:
+                        self._post_with_token_file(tokens)
+                said = str(caught.exception)
+                self.assertIn(f"(status {status})", said)
+                self.assertEqual("Run: withings-mcp doctor" in said, named)
+                self.assertNotIn("withings-mcp auth", said)
+
+    def test_a_refresh_status_that_is_no_code_is_not_quoted_back(self):
+        tokens = '{"access_token": "a", "refresh_token": "r", "expires_at": 0}'
+        for payload in (b'{"status": "a-value-from-the-reply"}', b'{"status": true}'):
+            with self.subTest(payload=payload), self._urlopen_returning(payload):
+                with self.assertRaises(api.WithingsAPIError) as caught:
+                    self._post_with_token_file(tokens)
+                self.assertEqual(str(caught.exception), "Network error. Check your connection.")
 
     def test_a_missing_token_file(self):
         with self.assertRaises(api.WithingsAuthError):

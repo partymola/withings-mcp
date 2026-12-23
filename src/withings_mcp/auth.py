@@ -53,9 +53,17 @@ _REFUSAL_CODES = frozenset({400, 401})
 # transient server condition as an auth failure tells the user to re-authorise,
 # which rewrites a token file other hosts share, while the opposite mistake
 # only under-advises. api.post takes the same view of an unknown status for a
-# data request, defaulting it to WithingsAPIError. A tuple, not a set: the
+# data request, defaulting it to WithingsAPIError. Tuples, not sets: the
 # status comes from the response body and may be unhashable.
-_REFUSAL_STATUSES = (342, 401)
+#
+# The first is every status Withings' API reference calls "Authentication
+# failed". 342 is a bad signature, so it judges a refresh and not a data request.
+AUTHENTICATION_FAILED = (100, 101, 102, 200, 401)
+_REFUSAL_STATUSES = (*AUTHENTICATION_FAILED, 342)
+
+# "Invalid params" in the same reference. Not a refusal: a parameter this
+# package got wrong is not repaired by signing in again.
+_INVALID_PARAMS = range(501, 512)
 
 # The lifetime Withings issues, for an answer that names none.
 _DEFAULT_LIFETIME_SECONDS = 10800
@@ -99,8 +107,16 @@ class RefreshNetworkError(WithingsError, RuntimeError):
 
     An unreachable server is one: it says nothing about whether the credentials
     are still good, and telling the user to re-authorise would rotate a token
-    file another host may own.
+    file another host may own. `status` is the code Withings answered with, an
+    int, or None where there was none: then the network is the likely cause.
+    `invalid_params` is whether Withings rejected what was sent, which includes
+    the client id and secret, so the setup is worth checking.
     """
+
+    def __init__(self, message, status=None, invalid_params=False):
+        super().__init__(message)
+        self.status = status
+        self.invalid_params = invalid_params
 
 
 # Tool calls run in worker threads. Without this, two can spend the same
@@ -401,7 +417,7 @@ def _refresh_token() -> str:
         if e.code in _REFUSAL_CODES:
             return _answer_refusal(tokens, file_token, e, f"HTTP {e.code}")
         logger.error("Token refresh got HTTP %s from the server", e.code)
-        raise RefreshNetworkError("Withings could not answer the refresh request.") from e
+        raise RefreshNetworkError("Withings could not answer the refresh request.", e.code) from e
     except (OSError, http.client.HTTPException, UnicodeDecodeError) as e:
         # Wider than URLError on three counts: urlopen wraps only connect-phase
         # failures in it, so a read timeout or reset arrives bare; a truncated
@@ -435,7 +451,10 @@ def _refresh_token() -> str:
             logger.error("Token refresh returned status %s", status)
         else:
             logger.error("Token refresh returned an unrecognised status")
-        raise RefreshNetworkError("Withings could not complete the refresh.")
+            status = None
+        raise RefreshNetworkError(
+            "Withings could not complete the refresh.", status, status in _INVALID_PARAMS
+        )
 
     new_tokens = body.get("body")
     if not _carries_a_token(new_tokens):
