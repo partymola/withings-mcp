@@ -297,14 +297,16 @@ async def withings_trends(
         start, end = parse_date(start_date, end_date, default_days=365)
 
     def _analyse():
-        auto_sync_if_stale(data_type)
+        sync_state = auto_sync_if_stale(data_type)
         conn = db.get_db()
         try:
             if compare:
-                return _compare_periods(conn, data_type, ranges)
-            return _TREND_FNS[data_type](conn, start.isoformat(), end.isoformat(), period)
+                answer = _compare_periods(conn, data_type, ranges)
+            else:
+                answer = _TREND_FNS[data_type](conn, start.isoformat(), end.isoformat(), period)
         finally:
             conn.close()
+        return {**sync_state, **answer}
 
     result = await anyio.to_thread.run_sync(_analyse)
     return format_response(result)

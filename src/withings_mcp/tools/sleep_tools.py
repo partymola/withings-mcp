@@ -157,10 +157,11 @@ async def withings_get_sleep(
             )
         return format_response({"phases": phases, "count": len(phases)})
 
+    sync_state = {}
     if live:
         entries = await anyio.to_thread.run_sync(lambda: _fetch_summary_live(start, end))
     else:
-        await anyio.to_thread.run_sync(lambda: auto_sync_if_stale("sleep"))
+        sync_state = await anyio.to_thread.run_sync(lambda: auto_sync_if_stale("sleep"))
 
         def _query():
             conn = db.get_db()
@@ -181,6 +182,6 @@ async def withings_get_sleep(
         entries = await anyio.to_thread.run_sync(_query)
 
     if not entries:
-        return empty_answer("sleep data", live)
+        return empty_answer("sleep data", live, sync_state)
 
-    return format_response({"nights": entries, "count": len(entries)})
+    return format_response({**sync_state, "nights": entries, "count": len(entries)})

@@ -184,10 +184,11 @@ async def withings_get_activity(
     """
     start, end = parse_date(start_date, end_date, default_days=30)
 
+    sync_state = {}
     if live:
         entries = await anyio.to_thread.run_sync(lambda: _fetch_activity_live(start, end))
     else:
-        await anyio.to_thread.run_sync(lambda: auto_sync_if_stale("activity"))
+        sync_state = await anyio.to_thread.run_sync(lambda: auto_sync_if_stale("activity"))
 
         def _query():
             conn = db.get_db()
@@ -205,9 +206,9 @@ async def withings_get_activity(
         entries = await anyio.to_thread.run_sync(_query)
 
     if not entries:
-        return empty_answer("activity data", live)
+        return empty_answer("activity data", live, sync_state)
 
-    return format_response({"days": entries, "count": len(entries)})
+    return format_response({**sync_state, "days": entries, "count": len(entries)})
 
 
 @mcp.tool(structured_output=False)
@@ -270,10 +271,11 @@ async def withings_get_workouts(
                 )
             )
 
+    sync_state = {}
     if live:
         entries = await anyio.to_thread.run_sync(lambda: _fetch_workouts_live(start, end, wanted))
     else:
-        await anyio.to_thread.run_sync(lambda: auto_sync_if_stale("workouts"))
+        sync_state = await anyio.to_thread.run_sync(lambda: auto_sync_if_stale("workouts"))
 
         def _query():
             conn = db.get_db()
@@ -290,6 +292,6 @@ async def withings_get_workouts(
         entries = await anyio.to_thread.run_sync(_query)
 
     if not entries:
-        return empty_answer("workouts", live)
+        return empty_answer("workouts", live, sync_state)
 
-    return format_response({"workouts": entries, "count": len(entries)})
+    return format_response({**sync_state, "workouts": entries, "count": len(entries)})

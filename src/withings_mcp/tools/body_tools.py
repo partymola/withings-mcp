@@ -123,10 +123,11 @@ async def withings_get_body(
                 f"Metrics: {', '.join(sorted(_KNOWN_METRICS))}."
             )
 
+    sync_state = {}
     if live:
         entries = await anyio.to_thread.run_sync(lambda: _fetch_live(start, end))
     else:
-        await anyio.to_thread.run_sync(lambda: auto_sync_if_stale("body"))
+        sync_state = await anyio.to_thread.run_sync(lambda: auto_sync_if_stale("body"))
 
         def _query():
             conn = db.get_db()
@@ -151,6 +152,6 @@ async def withings_get_body(
         entries = [e for e in entries if set(e) - when]
 
     if not entries:
-        return empty_answer("body measurements", live)
+        return empty_answer("body measurements", live, sync_state)
 
-    return format_response({"measurements": entries, "count": len(entries)})
+    return format_response({**sync_state, "measurements": entries, "count": len(entries)})

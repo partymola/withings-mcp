@@ -118,7 +118,10 @@ def _run_sync(conn, types: list[str], today: date, asked: date | None) -> dict:
 
         except api.WithingsRateLimitError:
             db.log_sync(conn, dtype, "partial", notes="rate limited")
-            results[dtype] = {"status": "rate_limited", "message": "Retry in 60 seconds."}
+            results[dtype] = {
+                "status": "rate_limited",
+                "message": "Rate limited by Withings. Retry in 60 seconds.",
+            }
         except api.WithingsAuthError as e:
             db.log_sync(conn, dtype, "auth_error", notes=str(e))
             results[dtype] = {"status": "auth_error", "message": str(e)}
@@ -129,14 +132,15 @@ def _run_sync(conn, types: list[str], today: date, asked: date | None) -> dict:
     return results
 
 
-def auto_sync_if_stale(data_type: str) -> None:
+def auto_sync_if_stale(data_type: str) -> dict:
     """Trigger an incremental sync if the cache for data_type is not current.
 
     Checks whether the last successful sync for data_type was before today, or
     a backfill mark is waiting. If so, runs run_sync([data_type]) to bring the
-    cache up to date. All exceptions are silently swallowed - this is
-    best-effort only.
+    cache up to date. Never raises: the cache still answers when a sync fails,
+    and the returned fields, empty otherwise, go in that answer to say so.
     """
+    last_good = ""
     try:
         conn = db.get_db()
         try:
@@ -145,10 +149,24 @@ def auto_sync_if_stale(data_type: str) -> None:
         finally:
             conn.close()
 
-        if last is None or _local_day(last) < date.today() or backfill:
-            run_sync([data_type])
-    except Exception:
-        pass
+        if last and _local_day(last) >= date.today() and not backfill:
+            return {}
+        last_good = (
+            f" Last successful sync: {datetime.fromisoformat(last):%Y-%m-%d %H:%M} UTC."
+            if last
+            else " No successful sync is recorded."
+        )
+        result = run_sync([data_type])[data_type]
+        if result["status"] == "ok":
+            return {}
+        reason = result["message"]
+    except Exception as e:
+        # The type only: the text could name a path.
+        reason = f"It stopped on an unexpected error ({type(e).__name__})."
+    return {
+        "sync_warning": "This answer comes from the cache, and the sync just before it "
+        f"failed.{last_good} {reason}"
+    }
 
 
 # Sleep summary fields to request

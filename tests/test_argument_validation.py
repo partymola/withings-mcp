@@ -84,7 +84,7 @@ def call(name, args):
             patch.object(helpers, "WITHINGS_CLIENT_PATH", _Exists()),
             patch.object(helpers, "WITHINGS_TOKENS_PATH", _Exists()),
             patch.object(analysis_tools.db, "get_db", lambda *a, **k: conn),
-            patch.object(analysis_tools, "auto_sync_if_stale", lambda _t: None),
+            patch.object(analysis_tools, "auto_sync_if_stale", lambda _t: {}),
         ):
             try:
                 result = asyncio.run(mcp.call_tool(name, args))
