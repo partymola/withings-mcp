@@ -27,6 +27,11 @@ logger = logging.getLogger(__name__)
 _BODY_MEASTYPES = ",".join(str(k) for k in MEASURE_TYPES.keys())
 
 
+def _local_day(synced_at: str) -> date:
+    """The day a sync-log time fell on by this machine's clock, as `date.today()` counts."""
+    return datetime.fromisoformat(synced_at).astimezone().date()
+
+
 def run_sync(types: list[str], days: int = 30) -> dict:
     """Sync one or more data types from the Withings API to the local cache.
 
@@ -56,7 +61,7 @@ def _run_sync(conn, types: list[str], days: int) -> dict:
             # Determine start date: last sync or N days ago, or a backfill mark before that
             last = db.get_last_sync(conn, dtype)
             if last:
-                start_date = datetime.fromisoformat(last).date()
+                start_date = min(today, _local_day(last))
             else:
                 start_date = today - timedelta(days=days)
             backfill = db.get_backfill(conn, dtype)
@@ -124,8 +129,7 @@ def auto_sync_if_stale(data_type: str) -> None:
         finally:
             conn.close()
 
-        today = date.today().isoformat()
-        if last is None or last[:10] < today or backfill:
+        if last is None or _local_day(last) < date.today() or backfill:
             run_sync([data_type])
     except Exception:
         pass

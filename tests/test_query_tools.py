@@ -219,6 +219,16 @@ class TestEveryConversionPinsTheZone:
         naive = [site for site, _where, node in calls if not _names_a_zone(node, "tzinfo")]
         assert not naive, f"encodes from local time: {naive}"
 
+    def test_every_astimezone_names_a_zone(self):
+        """With no argument it converts to the machine's zone, which only the
+        count of the machine's own days wants."""
+        local = [
+            where
+            for _site, where, node in _calls("astimezone")
+            if not node.args and not node.keywords
+        ]
+        assert local == [("sync_tools.py", "_local_day")]
+
     def test_the_naive_conversion_helpers_are_not_used(self):
         """Both sidestep the checks above by name while returning local time."""
         assert not _calls("utcfromtimestamp")

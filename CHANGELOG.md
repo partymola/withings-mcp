@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a client connects, the server now tells it which version it is.
 - `withings_get_sleep(detail=True)` covers 7 days at most, counting the end date, as its description says. A longer range keeps its newest 7 days.
 - A slow sync no longer blocks the others. It locked the cache while it waited for more pages from Withings, so another sync at the same time could fail with "database is locked".
+- The daily automatic sync follows your computer's own days. West of UTC, a sync in the evening counted for the next day too, so that day's sync was skipped.
 
 ## [0.12.1] - 2026-12-06
 

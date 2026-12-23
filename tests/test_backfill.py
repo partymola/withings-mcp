@@ -11,11 +11,12 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.fixtures import local_noon
 from withings_mcp import db
 from withings_mcp.tools import sync_tools
 
-_MARK = "2026-09-01T10:00:00+00:00"
-_LAST_OK = "2026-12-04T10:00:00+00:00"
+_MARK = local_noon("2026-09-01")
+_LAST_OK = local_noon("2026-12-04")
 
 
 def _log(conn, synced_at, status, data_type="activity"):
@@ -131,8 +132,8 @@ def test_a_mark_written_during_a_sync_survives_it_and_the_next_sync_reaches_it(c
 
 def test_of_two_marks_the_earlier_is_the_start(cache):
     conn = sqlite3.connect(cache)
-    _log(conn, "2026-10-01T10:00:00+00:00", "backfill")
-    _log(conn, "2026-08-01T10:00:00+00:00", "backfill")
+    _log(conn, local_noon("2026-10-01"), "backfill")
+    _log(conn, local_noon("2026-08-01"), "backfill")
     conn.close()
     starts = []
     with _sync(starts):
@@ -159,7 +160,7 @@ def test_a_mark_is_not_a_successful_sync(cache):
 
 def test_a_mark_makes_a_cached_read_sync_even_after_today_s_sync(cache):
     conn = sqlite3.connect(cache)
-    _log(conn, f"{date.today().isoformat()}T00:00:01+00:00", "ok")
+    _log(conn, local_noon(date.today()), "ok")
     conn.close()
     with patch.object(sync_tools, "run_sync") as run:
         sync_tools.auto_sync_if_stale("activity")

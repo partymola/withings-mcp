@@ -5,9 +5,15 @@ Values are obviously fictional round numbers - never use real health data.
 """
 
 import sqlite3
+from datetime import datetime, timezone
 
 # Unclosed, so it raises at the parse and nothing holds a deep value afterwards.
 DEEP_JSON = "[" * 200_000
+
+
+def local_noon(day):
+    """A sync-log time, in UTC, that falls on this ISO day wherever the suite runs."""
+    return datetime.fromisoformat(f"{day}T12:00").astimezone(timezone.utc).isoformat()
 
 
 def tracked_connections():
