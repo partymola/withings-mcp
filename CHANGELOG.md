@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `withings-mcp doctor` stays fast on a cache with a long sync history. It slowed down with every sync. What it reports is unchanged.
 - When a client connects, the server now tells it which version it is.
 - `withings_get_sleep(detail=True)` covers 7 days at most, counting the end date, as its description says. A longer range keeps its newest 7 days.
+- A slow sync no longer blocks the others. It locked the cache while it waited for more pages from Withings, so another sync at the same time could fail with "database is locked".
 
 ## [0.12.1] - 2026-12-06
 

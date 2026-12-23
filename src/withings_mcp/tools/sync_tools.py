@@ -150,7 +150,7 @@ _WORKOUT_DATA_FIELDS = "calories,distance,steps,hr_average,hr_min,hr_max"
 
 def _sync_body(conn, start_ts: int, end_ts: int) -> int:
     """Sync body composition measurements. Returns count of records added."""
-    count = 0
+    rows = []
     offset = 0
 
     while True:
@@ -197,21 +197,22 @@ def _sync_body(conn, start_ts: int, end_ts: int) -> int:
                 "visceral_fat_index": values.get("visceral_fat_index"),
                 "basal_metabolic_rate": values.get("basal_metabolic_rate"),
             }
-            db.save_body_measurement(conn, row)
-            count += 1
+            rows.append(row)
 
         if body.get("more", 0) in (1, True):
             offset = body.get("offset", 0)
         else:
             break
 
+    for row in rows:
+        db.save_body_measurement(conn, row)
     conn.commit()
-    return count
+    return len(rows)
 
 
 def _sync_sleep(conn, start_ymd: str, end_ymd: str) -> int:
     """Sync sleep summaries. Returns count of records added."""
-    count = 0
+    rows = []
     offset = 0
 
     while True:
@@ -258,21 +259,22 @@ def _sync_sleep(conn, start_ymd: str, end_ymd: str) -> int:
                 "apnea_hypopnea_index": data.get("apnea_hypopnea_index"),
                 "device_model": str(entry.get("model", "")),
             }
-            db.save_sleep_summary(conn, row)
-            count += 1
+            rows.append(row)
 
         if body.get("more", False):
             offset = body.get("offset", 0)
         else:
             break
 
+    for row in rows:
+        db.save_sleep_summary(conn, row)
     conn.commit()
-    return count
+    return len(rows)
 
 
 def _sync_activity(conn, start_ymd: str, end_ymd: str) -> int:
     """Sync daily activity summaries. Returns count of records added."""
-    count = 0
+    rows = []
     offset = 0
 
     while True:
@@ -310,21 +312,22 @@ def _sync_activity(conn, start_ymd: str, end_ymd: str) -> int:
                 "hr_zone_2_sec": entry.get("hr_zone_2"),
                 "hr_zone_3_sec": entry.get("hr_zone_3"),
             }
-            db.save_activity(conn, row)
-            count += 1
+            rows.append(row)
 
         if body.get("more", False):
             offset = body.get("offset", 0)
         else:
             break
 
+    for row in rows:
+        db.save_activity(conn, row)
     conn.commit()
-    return count
+    return len(rows)
 
 
 def _sync_workouts(conn, start_ymd: str, end_ymd: str) -> int:
     """Sync workout sessions. Returns count of records added."""
-    count = 0
+    rows = []
     offset = 0
 
     while True:
@@ -363,16 +366,17 @@ def _sync_workouts(conn, start_ymd: str, end_ymd: str) -> int:
                 "hr_min": data.get("hr_min"),
                 "hr_max": data.get("hr_max"),
             }
-            db.save_workout(conn, row)
-            count += 1
+            rows.append(row)
 
         if body.get("more", False):
             offset = body.get("offset", 0)
         else:
             break
 
+    for row in rows:
+        db.save_workout(conn, row)
     conn.commit()
-    return count
+    return len(rows)
 
 
 @mcp.tool(structured_output=False)
