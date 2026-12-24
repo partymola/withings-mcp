@@ -373,7 +373,7 @@ class TestRefreshToken:
     @pytest.mark.parametrize("expires_in", [1e308, 10800000], ids=["huge", "milliseconds"])
     def test_a_huge_finite_lifetime_is_taken_at_its_word(self, expires_in):
         """Deliberate: a cap would be an invented number, so do not add one.
-        AGENTS.md states what this costs."""
+        docs/agents/auth.md states what this costs."""
         _write(_tokens(expires_at=_NOW - 1))
         body = {"access_token": "tok-new", "refresh_token": "ref-new", "expires_in": expires_in}
         opener = _urlopen_returning({"status": 0, "body": body})
@@ -762,7 +762,7 @@ class TestTheTokenFileIsTheOnlyCopy:
         assert _stored()["refresh_token"] == "ref-new"
 
     def test_a_grant_saved_with_no_usable_expiry_during_a_refresh_is_overwritten(self):
-        """Not closed, and AGENTS.md says so: it cannot be told from an older copy."""
+        """Not closed, and docs/agents/auth.md says so: it cannot be told from an older copy."""
         _write(_tokens(expires_at=_NOW - 1))
         urlopen = self._urlopen_writing(
             {"status": 0, "body": self._REFRESHED},
@@ -1999,8 +1999,8 @@ class TestTheAnswerToACodeExchange:
     def test_an_access_only_sign_in_inside_the_refresh_buffer_is_refused_by_the_next_call(
         self, monkeypatch, capsys
     ):
-        """Not closed, and AGENTS.md says so: the lifetime is usable, so it is
-        kept, and it is too short to send with nothing to refresh from."""
+        """Not closed, and docs/agents/auth.md says so: the lifetime is usable, so
+        it is kept, and it is too short to send with nothing to refresh from."""
         self._authorise({"access_token": "tok-x", "expires_in": 60}, monkeypatch)
         assert "Setup complete" in capsys.readouterr().out
         opener = Mock()
