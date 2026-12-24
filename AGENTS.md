@@ -42,22 +42,23 @@ The rest of the guide is in `docs/agents/`, by area. It is mostly invariants tha
 
 | Before changing | Read |
 |---|---|
-| `auth.py` | [auth.md](docs/agents/auth.md), [data-location.md](docs/agents/data-location.md), [data-move.md](docs/agents/data-move.md) |
-| `api.py` | [auth.md](docs/agents/auth.md), [tools.md](docs/agents/tools.md) |
+| `auth.py` | [auth.md](docs/agents/auth.md), [data-location.md](docs/agents/data-location.md), [data-move.md](docs/agents/data-move.md), [tools.md](docs/agents/tools.md) |
+| `api.py` | [auth.md](docs/agents/auth.md), [tools.md](docs/agents/tools.md), [sync.md](docs/agents/sync.md) |
 | `config.py`: the paths, `make_private_dir` and the planner | [data-location.md](docs/agents/data-location.md), [data-move-plan.md](docs/agents/data-move-plan.md), [data-merge.md](docs/agents/data-merge.md), [data-move.md](docs/agents/data-move.md), [doctor.md](docs/agents/doctor.md) |
-| `config.py`: `is_token`, `token_expiry` and the OAuth constants | [auth.md](docs/agents/auth.md) |
+| `config.py`: `is_token`, `token_expiry`, the OAuth constants and the API addresses | [auth.md](docs/agents/auth.md) |
 | `migrate.py` | [data-location.md](docs/agents/data-location.md), [data-move-plan.md](docs/agents/data-move-plan.md), [data-merge.md](docs/agents/data-merge.md), [data-move.md](docs/agents/data-move.md), [sync.md](docs/agents/sync.md), [doctor.md](docs/agents/doctor.md) |
 | `doctor.py` | [doctor.md](docs/agents/doctor.md), [auth.md](docs/agents/auth.md), [sync.md](docs/agents/sync.md), [data-location.md](docs/agents/data-location.md), [data-move-plan.md](docs/agents/data-move-plan.md), [data-merge.md](docs/agents/data-merge.md) |
 | `errors.py`, `mcp_instance.py` | [tools.md](docs/agents/tools.md) |
-| `helpers.py` | [tools.md](docs/agents/tools.md), [data-location.md](docs/agents/data-location.md) |
+| `helpers.py` | [tools.md](docs/agents/tools.md), [database.md](docs/agents/database.md), [data-location.md](docs/agents/data-location.md) |
 | `cli.py` | [sync.md](docs/agents/sync.md), [data-move.md](docs/agents/data-move.md) |
-| `db.py` | [database.md](docs/agents/database.md), [sync.md](docs/agents/sync.md), [tools.md](docs/agents/tools.md), [data-location.md](docs/agents/data-location.md), [data-merge.md](docs/agents/data-merge.md) |
-| A table, column or key in the `SCHEMA` of `db.py` | the row above, and [data-move-plan.md](docs/agents/data-move-plan.md), [doctor.md](docs/agents/doctor.md) |
+| `db.py` | [database.md](docs/agents/database.md), [sync.md](docs/agents/sync.md), [tools.md](docs/agents/tools.md), [data-location.md](docs/agents/data-location.md), [data-move-plan.md](docs/agents/data-move-plan.md), [data-merge.md](docs/agents/data-merge.md), [data-move.md](docs/agents/data-move.md) |
+| A table, column or key in `SCHEMA`: also | [doctor.md](docs/agents/doctor.md) |
 | `tools/sync_tools.py` | [sync.md](docs/agents/sync.md), [database.md](docs/agents/database.md), [tools.md](docs/agents/tools.md), [auth.md](docs/agents/auth.md) |
 | `tools/activity_tools.py`, `tools/analysis_tools.py`, `tools/body_tools.py`, `tools/device_tools.py`, `tools/heart_tools.py`, `tools/sleep_tools.py` | [tools.md](docs/agents/tools.md) |
 | What `README.md` or `CHANGELOG.md` says on configuration, where files live or upgrading | [data-location.md](docs/agents/data-location.md), [data-move-plan.md](docs/agents/data-move-plan.md), [data-merge.md](docs/agents/data-merge.md), [data-move.md](docs/agents/data-move.md) |
 | What `README.md` or `CHANGELOG.md` says on sign-in or tokens | [auth.md](docs/agents/auth.md) |
-| What `README.md` or `CHANGELOG.md` says on the tools or syncing | [tools.md](docs/agents/tools.md), [sync.md](docs/agents/sync.md) |
+| What `README.md` or `CHANGELOG.md` says on the tools or syncing | [tools.md](docs/agents/tools.md), [sync.md](docs/agents/sync.md), [database.md](docs/agents/database.md) |
+| What `README.md` or `CHANGELOG.md` says on `doctor` | [doctor.md](docs/agents/doctor.md) |
 | The `mcp` version in `pyproject.toml` or `uv.lock` | [tools.md](docs/agents/tools.md) |
 
 ## Key patterns
@@ -76,4 +77,4 @@ Nothing in the suite fails if these break, so check them by execution when they 
 
 See [CONTRIBUTING.md](CONTRIBUTING.md#run-the-test-suite), which carries the command and the per-platform interpreter paths. Keep it the only copy.
 
-Tests use fictional data from `tests/fixtures.py`. `tests/conftest.py` points `HOME`, the Windows home variables, `XDG_*` and both path variables into a temp directory before the package is imported. It stops the session if the package under test is installed or comes from another tree, because in a checkout the old location ([Where the files live](docs/agents/data-location.md)) is the repository itself. Its autouse `tripwire` fails any test in which the mover or `make_private_dir` touches a path outside the temp directories. A call it has not classified fails too, so a mover that starts using a new primitive has to be classified first. `tests/test_harness.py` pins the redirect and the tripwire, call by call, and `test_the_tripwire_stops_a_move_that_leaves_the_temp_dir` pins it on a real move. **Never set the layout in-process**: copy the package into a fake tree with `tests/layouts.py` and import it in a child.
+Tests use fictional data from `tests/fixtures.py`. `tests/conftest.py` points `HOME`, the Windows home variables, `XDG_*` and both path variables into a temp directory before the package is imported. It stops the session if the package under test is installed or comes from another tree, because in a checkout the old location ([Where the files live](docs/agents/data-location.md)) is the repository itself. Its autouse `tripwire` fails any test in which the mover or `make_private_dir` touches a path outside the temp directories. A call it has not classified fails too, so a mover that starts using a new primitive has to be classified first. `tests/test_harness.py` pins the redirect and the tripwire, call by call, and `test_the_tripwire_stops_a_move_that_leaves_the_temp_dir` in `tests/test_migrate.py` pins it on a real move. **Never set the layout in-process**: copy the package into a fake tree with `tests/layouts.py` and import it in a child.

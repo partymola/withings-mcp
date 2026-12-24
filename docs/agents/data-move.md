@@ -12,7 +12,7 @@ Part of the agent guide: [AGENTS.md](../../AGENTS.md) says when to read this fil
 - **A failure never stops the server, `auth` or `sync`, and nothing is logged but fixed text** naming the part, the step and the exception type, never a path, on stderr. The success line names only the parts that moved, in `~` form. Pinned by `test_a_failed_move_still_starts_the_server_and_says_why_without_a_path` (POSIX), `test_a_failure_is_one_fixed_line_per_part_naming_the_step_and_the_error_type`, `test_the_success_line_names_only_what_moved` and `test_a_move_that_raises_does_not_stop_the_start` in `tests/test_cli.py`. The move runs before anything opens a credential file or the database, and never from `doctor` or `--version`: `test_the_move_runs_before_the_server_auth_and_sync` and `test_doctor_and_version_never_move_anything`, both in `tests/test_cli.py`.
 - **After the first start an upgraded install signs in and reads its cache with no `auth` and no sync**, under uvx too. A fresh install creates its database and folder on first use. Pinned by `test_after_the_first_start_the_server_signs_in_and_reads_the_cache`, `test_under_uvx_a_start_moves_the_files_from_the_previous_version_environment` and `test_a_fresh_install_creates_its_database_on_first_use`.
 
-**What the move cannot close:**
+## What the move cannot close
 
 - The lock serialises starts of this release only. An older release still running in the old environment takes no lock, so the residues below that involve one stay open.
 - An environment deleted before upgrading has nothing to move. That includes `uv cache prune` or `uv cache clean`, `uv tool install --force` and `pipx reinstall`.
