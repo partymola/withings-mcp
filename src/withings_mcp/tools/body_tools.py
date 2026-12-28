@@ -101,11 +101,13 @@ async def withings_get_body(
 
         live: If true, fetch from Withings API instead of cache.
 
-    Returns one entry per measurement group in time order (with `metrics`,
-    only the groups holding one of them), each with its UTC `date` and
-    `measured_at` (ISO 8601, UTC), so readings on one day can be told
-    apart. Convert `measured_at` to the user's zone before naming a time
-    of day.
+    Returns one entry per measurement group holding a metric asked for, in
+    time order, each with its UTC `date` and `measured_at` (ISO 8601, UTC),
+    so readings on one day can be told apart. Convert `measured_at` to the
+    user's zone before naming a time of day. An entry holds only the
+    metrics Withings sent for that group. The cache has no height_m or
+    pulse_wave_velocity: use live=True for them. It gives
+    body_temperature_c as temperature_c.
     Not for sleep or activity data -- use withings_get_sleep or
     withings_get_activity instead.
     """
@@ -138,18 +140,14 @@ async def withings_get_body(
 
         entries = await anyio.to_thread.run_sync(_query)
 
-    if wanted:
-        # By value and not by key: a cached row is SELECT *, so every metric
-        # column is present as a key and a group holding no weight still
-        # carries one. Keys are dropped as well as groups, or a filtered
-        # reply from the cache would carry nulls the live path never emits.
-        keep = set(wanted)
-        when = {"date", "measured_at"}
-        entries = [
-            {k: v for k, v in e.items() if k in when or (k in keep and v is not None)}
-            for e in entries
-        ]
-        entries = [e for e in entries if set(e) - when]
+    # By value and not by key: a cached row is SELECT *, so every metric column
+    # is present as a key and a group holding no weight still carries one.
+    keep = set(wanted) if wanted else _KNOWN_METRICS
+    when = {"date", "measured_at"}
+    entries = [
+        {k: v for k, v in e.items() if k in when or (k in keep and v is not None)} for e in entries
+    ]
+    entries = [e for e in entries if set(e) - when]
 
     if not entries:
         return empty_answer("body measurements", live, sync_state)

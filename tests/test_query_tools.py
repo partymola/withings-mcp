@@ -283,6 +283,52 @@ class TestGetBody:
         )
         assert set(out["measurements"][0].keys()) == {"date", "measured_at", "weight_kg", "fat_pct"}
 
+    def test_a_cached_reading_holds_only_what_was_measured(self, cache):
+        row = dict.fromkeys(fake_body_db_row(), None) | {
+            "grpid": 1001,
+            "date": "2026-01-10",
+            "measured_at": "2026-01-10T07:15:00+00:00",
+            "systolic_bp": 110,
+            "visceral_fat_index": 0,  # a recorded zero is a reading
+        }
+        cache(db.save_body_measurement, row)
+        out = _payload(body_tools.withings_get_body("2026-01-01", "2026-01-31"))
+        assert out["measurements"] == [
+            {
+                "date": "2026-01-10",
+                "measured_at": "2026-01-10T07:15:00+00:00",
+                "systolic_bp": 110,
+                "visceral_fat_index": 0,
+            }
+        ]
+
+    def test_every_metric_the_cache_holds_is_reported(self, cache):
+        conn = db.get_db(":memory:")
+        columns = {r[1] for r in conn.execute("PRAGMA table_info(body_measurements)")}
+        conn.close()
+        metrics = dict.fromkeys(columns - {"id", "grpid", "date", "measured_at"}, 1)
+        cache(db.save_body_measurement, fake_body_db_row(date="2026-01-10") | metrics)
+        out = _payload(body_tools.withings_get_body("2026-01-01", "2026-01-31"))
+        entry = out["measurements"][0]
+        assert {k: v for k, v in entry.items() if k not in ("date", "measured_at")} == metrics
+
+    def test_a_group_the_cache_holds_no_metric_of_is_not_a_bare_date(self, cache):
+        """A height is synced as a group, and the cache has no column for one."""
+        empty = dict.fromkeys(fake_body_db_row(), None) | {
+            "grpid": 1001,
+            "date": "2026-01-10",
+            "measured_at": "2026-01-10T07:15:00+00:00",
+        }
+        cache(db.save_body_measurement, empty)
+        out = _payload(body_tools.withings_get_body("2026-01-01", "2026-01-31"))
+        assert "measurements" not in out
+        assert "live=True" in out["hint"]
+
+        cache(db.save_body_measurement, fake_body_db_row(date="2026-01-11", grpid=1002))
+        out = _payload(body_tools.withings_get_body("2026-01-01", "2026-01-31"))
+        assert [m["date"] for m in out["measurements"]] == ["2026-01-11"]
+        assert out["count"] == 1
+
     def test_readings_on_one_day_keep_their_times_and_come_back_in_order(self, cache):
         """Two blood-pressure readings in a day are told apart only by their time.
 
@@ -372,6 +418,14 @@ class TestGetBody:
         entry = out["measurements"][0]
         assert entry["weight_kg"] == 70.0  # known types still decoded
         assert "type_999" not in entry  # the unknown measure is dropped
+
+    def test_a_live_group_holding_no_metric_is_not_a_bare_date(self):
+        empty = fake_measure_group(grpid=1002, timestamp=_TS) | {"measures": []}
+        groups = [fake_measure_group(grpid=1001, timestamp=_TS), empty]
+        with patch.object(body_tools.api, "post", return_value={"measuregrps": groups, "more": 0}):
+            out = _payload(body_tools.withings_get_body(live=True))
+        assert out["count"] == 1
+        assert out["measurements"][0]["weight_kg"] == 70.0
 
     def test_unknown_metric_filter_is_refused(self, cache):
         # An empty answer would read as a period without data. What the

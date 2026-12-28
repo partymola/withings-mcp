@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### When you ask about your data
+
+- **Shorter answers**
+  - Body readings from the cache list only what each one measured, so a weigh-in no longer comes with empty blood-pressure fields.
+- **Easier to find**
+  - Height and pulse wave velocity are not kept in the cache. The tool's description now says to ask for them live.
+
+### For developers
+
+- Cached entries in `withings_get_body` leave out metrics with no value, `id` and `grpid`. A group with no metric to show is left out too, cached or live.
+
 ## [0.13.0] - 2026-12-23
 
 Answers from the cache are more complete in this release, and they tell you when syncing has stopped. After upgrading, run `withings-mcp sync --days 365` once. It fills gaps earlier releases may have left in the last year.
