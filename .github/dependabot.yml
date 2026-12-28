@@ -7,7 +7,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "saturday"
+      time: "19:00"
+      timezone: "Europe/London"
     open-pull-requests-limit: 5
     cooldown:
       default-days: 3
@@ -27,7 +29,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-      day: "monday"
+      day: "saturday"
+      time: "19:00"
+      timezone: "Europe/London"
     groups:
       actions:
         patterns:
